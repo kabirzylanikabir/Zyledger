@@ -2,9 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  compareRecentMonths,
   computeAccountStats,
+  computeContactBalances,
   computeMonthlySeries,
+  computeOutstanding,
   computeTotals,
+  percentChange,
   summarizeByCategory,
 } from "../src/utils/ledger.js";
 import { escapeCsvCell } from "../src/utils/csv.js";
@@ -88,6 +92,65 @@ test("computeAccountStats tracks opening balances, legacy entries, and transfers
   assert.equal(stats[1].currentBalance, 350); // 200 + 300 - 150
   assert.equal(stats[1].inflow, 300);
   assert.equal(stats[1].outflow, 150);
+});
+
+test("unpaid entries stay out of cash totals and account balances", () => {
+  const accounts = [
+    { id: "main", name: "Main Bank", type: "Bank", openingBalance: 1000 },
+  ];
+  const transactions = [
+    { id: "1", type: "income", amount: 400, status: "paid", accountId: "main", date: "2026-12-01" },
+    { id: "2", type: "income", amount: 250, status: "unpaid", accountId: "main", date: "2026-12-02" },
+    { id: "3", type: "expense", amount: 80, status: "unpaid", accountId: "main", date: "2026-12-03" },
+  ];
+
+  assert.deepEqual(computeTotals(transactions), {
+    totalIncome: 400,
+    totalExpenses: 0,
+    balance: 400,
+  });
+  assert.equal(computeAccountStats(accounts, transactions)[0].currentBalance, 1400);
+  assert.deepEqual(computeOutstanding(transactions), {
+    owedToYou: 250,
+    youOwe: 80,
+    unpaidCount: 2,
+  });
+});
+
+test("compareRecentMonths uses settled activity for the current and previous month", () => {
+  const transactions = [
+    { type: "income", amount: 1000, status: "paid", date: "2026-12-02" },
+    { type: "expense", amount: 200, status: "paid", date: "2026-12-04" },
+    { type: "income", amount: 500, status: "unpaid", date: "2026-12-05" },
+    { type: "income", amount: 300, status: "paid", date: "2026-11-10" },
+    { type: "expense", amount: 100, status: "paid", date: "2026-11-11" },
+  ];
+
+  const comparison = compareRecentMonths(transactions, new Date(2026, 11, 5));
+  assert.equal(comparison.current.label, "Dec 2026");
+  assert.equal(comparison.current.income, 1000);
+  assert.equal(comparison.current.expenses, 200);
+  assert.equal(comparison.current.profit, 800);
+  assert.equal(comparison.previous.income, 300);
+  assert.equal(comparison.previous.profit, 200);
+  assert.equal(percentChange(1000, 300), (700 / 300) * 100);
+  assert.equal(percentChange(50, 0), null);
+});
+
+test("computeContactBalances keeps unpaid amounts with the right person", () => {
+  const contacts = [
+    { id: "ade", name: "Ade Stores", kind: "customer" },
+  ];
+  const transactions = [
+    { type: "income", amount: 700, status: "unpaid", contactId: "ade" },
+    { type: "income", amount: 200, status: "paid", contactId: "ade" },
+    { type: "expense", amount: 50, status: "unpaid", contactId: "other" },
+  ];
+
+  const [ade] = computeContactBalances(contacts, transactions);
+  assert.equal(ade.owedToYou, 700);
+  assert.equal(ade.youOwe, 0);
+  assert.equal(ade.transactionCount, 2);
 });
 
 test("escapeCsvCell quotes fields and neutralizes formula prefixes", () => {

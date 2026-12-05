@@ -6,6 +6,7 @@ import DashboardPage from "./components/DashboardPage";
 import TransactionsPage from "./components/TransactionsPage";
 import ReportsPage from "./components/ReportsPage";
 import AccountsPage from "./components/AccountsPage";
+import ContactsPage from "./components/ContactsPage";
 import SettingsPage from "./components/SettingsPage";
 import TransactionModal from "./components/TransactionModal";
 import {
@@ -14,8 +15,16 @@ import {
   logout,
   updateSessionBusinessName,
 } from "./utils/auth";
+import {
+  DEFAULT_EXPENSE_CATEGORIES,
+  DEFAULT_INCOME_CATEGORIES,
+  normalizeCategoryList,
+} from "./utils/categories";
 import { formatMoney, getLocalToday } from "./utils/formatters";
-import { computeTotals } from "./utils/ledger";
+import {
+  computeAccountStats,
+  computeOutstanding,
+} from "./utils/ledger";
 import "./App.css";
 
 const DEFAULT_ACCOUNTS = [
@@ -27,7 +36,32 @@ const DEFAULT_SETTINGS = {
   accountLabel: "Business account",
   currency: "NGN",
   lowBalanceAlert: true,
+  lowBalanceThreshold: 0,
+  incomeCategories: DEFAULT_INCOME_CATEGORIES,
+  expenseCategories: DEFAULT_EXPENSE_CATEGORIES,
 };
+
+function normalizeSettings(saved, businessName) {
+  const merged = {
+    ...DEFAULT_SETTINGS,
+    businessName: businessName || DEFAULT_SETTINGS.businessName,
+    ...saved,
+  };
+  return {
+    ...merged,
+    lowBalanceThreshold: Number.isFinite(Number(merged.lowBalanceThreshold))
+      ? Number(merged.lowBalanceThreshold)
+      : 0,
+    incomeCategories: normalizeCategoryList(
+      merged.incomeCategories,
+      DEFAULT_INCOME_CATEGORIES
+    ),
+    expenseCategories: normalizeCategoryList(
+      merged.expenseCategories,
+      DEFAULT_EXPENSE_CATEGORIES
+    ),
+  };
+}
 
 const today = getLocalToday();
 
@@ -50,11 +84,13 @@ function ZyledgerWorkspace({ user, onLogout, onUpdateUser }) {
     const saved = readStorage(storageKeys.accounts, DEFAULT_ACCOUNTS);
     return Array.isArray(saved) && saved.length > 0 ? saved : DEFAULT_ACCOUNTS;
   });
-  const [settings, setSettings] = useState(() => ({
-    ...DEFAULT_SETTINGS,
-    businessName: user.businessName || DEFAULT_SETTINGS.businessName,
-    ...readStorage(storageKeys.settings, {}),
-  }));
+  const [contacts, setContacts] = useState(() => {
+    const saved = readStorage(storageKeys.contacts, []);
+    return Array.isArray(saved) ? saved : [];
+  });
+  const [settings, setSettings] = useState(() =>
+    normalizeSettings(readStorage(storageKeys.settings, {}), user.businessName)
+  );
 
   const [showModal, setShowModal] = useState(false);
   const [type, setType] = useState("income");
@@ -66,6 +102,10 @@ function ZyledgerWorkspace({ user, onLogout, onUpdateUser }) {
   const [editingId, setEditingId] = useState(null);
   const [modalError, setModalError] = useState("");
   const [date, setDate] = useState(today);
+  const [status, setStatus] = useState("paid");
+  const [contactId, setContactId] = useState("");
+  const [paymentMethod, setPaymentMethod] = useState("");
+  const [reference, setReference] = useState("");
   const [showNotifications, setShowNotifications] = useState(false);
   const [notificationsRead, setNotificationsRead] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -79,6 +119,10 @@ function ZyledgerWorkspace({ user, onLogout, onUpdateUser }) {
   useEffect(() => {
     localStorage.setItem(storageKeys.accounts, JSON.stringify(accounts));
   }, [accounts, storageKeys.accounts]);
+
+  useEffect(() => {
+    localStorage.setItem(storageKeys.contacts, JSON.stringify(contacts));
+  }, [contacts, storageKeys.contacts]);
 
   useEffect(() => {
     localStorage.setItem(storageKeys.settings, JSON.stringify(settings));
@@ -95,7 +139,12 @@ function ZyledgerWorkspace({ user, onLogout, onUpdateUser }) {
     }
   }
 
-  const { balance } = computeTotals(transactions);
+  const accountStats = computeAccountStats(accounts, transactions);
+  const cashBalance = accountStats.reduce(
+    (sum, account) => sum + account.currentBalance,
+    0
+  );
+  const outstanding = computeOutstanding(transactions);
 
   function navigateTo(page) {
     setActivePage(page);
@@ -110,18 +159,26 @@ function ZyledgerWorkspace({ user, onLogout, onUpdateUser }) {
     setDescription("");
     setAmount("");
     setType("income");
-    setCategory("Sales");
+    setCategory(settings.incomeCategories[0] || "Sales");
     setDate(today);
+    setStatus("paid");
+    setContactId("");
+    setPaymentMethod("");
+    setReference("");
   }
 
   function openModal(preferredAccountId) {
     setEditingId(null);
     setModalError("");
     setType("income");
-    setCategory("Sales");
+    setCategory(settings.incomeCategories[0] || "Sales");
     setDescription("");
     setAmount("");
     setDate(today);
+    setStatus("paid");
+    setContactId("");
+    setPaymentMethod("");
+    setReference("");
     const initialSource =
       typeof preferredAccountId === "string"
         ? preferredAccountId
@@ -140,6 +197,10 @@ function ZyledgerWorkspace({ user, onLogout, onUpdateUser }) {
     setDescription("Account transfer");
     setAmount("");
     setDate(today);
+    setStatus("paid");
+    setContactId("");
+    setPaymentMethod("");
+    setReference("");
     setAccountId(accounts[0].id);
     setToAccountId(accounts[1].id);
     setShowModal(true);
@@ -158,6 +219,10 @@ function ZyledgerWorkspace({ user, onLogout, onUpdateUser }) {
       item.toAccountId || accounts.find((acc) => acc.id !== source)?.id || ""
     );
     setDate(item.date);
+    setStatus(item.status === "unpaid" ? "unpaid" : "paid");
+    setContactId(item.contactId || "");
+    setPaymentMethod(item.paymentMethod || "");
+    setReference(item.reference || "");
     setShowModal(true);
   }
 
@@ -165,9 +230,9 @@ function ZyledgerWorkspace({ user, onLogout, onUpdateUser }) {
     setType(nextType);
     setModalError("");
     if (nextType === "income") {
-      setCategory("Sales");
+      setCategory(settings.incomeCategories[0] || "Sales");
     } else if (nextType === "expense") {
-      setCategory("Supplies");
+      setCategory(settings.expenseCategories[0] || "Supplies");
     } else {
       setCategory("Transfer");
       if (!toAccountId || toAccountId === accountId) {
@@ -191,6 +256,7 @@ function ZyledgerWorkspace({ user, onLogout, onUpdateUser }) {
       return;
     }
 
+    const settled = type === "transfer" || status !== "unpaid";
     const entry = {
       id: editingId || crypto.randomUUID(),
       type,
@@ -200,6 +266,14 @@ function ZyledgerWorkspace({ user, onLogout, onUpdateUser }) {
       accountId: sourceAccountId,
       ...(type === "transfer" ? { toAccountId } : {}),
       date,
+      status: settled ? "paid" : "unpaid",
+      ...(type !== "transfer" && contactId ? { contactId } : {}),
+      ...(type !== "transfer" && settled && paymentMethod
+        ? { paymentMethod }
+        : {}),
+      ...(type !== "transfer" && reference.trim()
+        ? { reference: reference.trim() }
+        : {}),
     };
 
     if (editingId) {
@@ -216,6 +290,38 @@ function ZyledgerWorkspace({ user, onLogout, onUpdateUser }) {
 
   function deleteTransaction(id) {
     setTransactions((previous) => previous.filter((item) => item.id !== id));
+  }
+
+  function toggleTransactionStatus(id) {
+    setTransactions((previous) =>
+      previous.map((item) => {
+        if (item.id !== id || item.type === "transfer") return item;
+        return {
+          ...item,
+          status: item.status === "unpaid" ? "paid" : "unpaid",
+        };
+      })
+    );
+    setNotificationsRead(false);
+  }
+
+  function saveContact(contact) {
+    setContacts((previous) => {
+      const exists = previous.some((item) => item.id === contact.id);
+      if (exists) {
+        return previous.map((item) => (item.id === contact.id ? contact : item));
+      }
+      return [...previous, contact];
+    });
+  }
+
+  function deleteContact(id) {
+    setContacts((previous) => previous.filter((item) => item.id !== id));
+    setTransactions((previous) =>
+      previous.map((item) =>
+        item.contactId === id ? { ...item, contactId: undefined } : item
+      )
+    );
   }
 
   function addAccount(newAccount) {
@@ -237,6 +343,7 @@ function ZyledgerWorkspace({ user, onLogout, onUpdateUser }) {
   function importBackup({
     transactions: importedTransactions,
     accounts: importedAccounts,
+    contacts: importedContacts,
     settings: importedSettings,
   }) {
     if (importedAccounts && importedAccounts.length > 0) {
@@ -249,8 +356,27 @@ function ZyledgerWorkspace({ user, onLogout, onUpdateUser }) {
       });
     }
 
+    if (Array.isArray(importedContacts) && importedContacts.length > 0) {
+      setContacts((previous) => {
+        const existingIds = new Set(previous.map((item) => item.id));
+        const next = importedContacts.filter(
+          (item) =>
+            item &&
+            typeof item.id === "string" &&
+            typeof item.name === "string" &&
+            !existingIds.has(item.id)
+        );
+        return [...previous, ...next];
+      });
+    }
+
     if (importedSettings) {
-      setSettings((previous) => ({ ...previous, ...importedSettings }));
+      setSettings((previous) =>
+        normalizeSettings(
+          { ...previous, ...importedSettings },
+          previous.businessName
+        )
+      );
     }
 
     const defaultAccId =
@@ -270,6 +396,10 @@ function ZyledgerWorkspace({ user, onLogout, onUpdateUser }) {
             ? { toAccountId: item.toAccountId }
             : {}),
           date: item.date,
+          status: item.status === "unpaid" ? "unpaid" : "paid",
+          ...(item.contactId ? { contactId: item.contactId } : {}),
+          ...(item.paymentMethod ? { paymentMethod: item.paymentMethod } : {}),
+          ...(item.reference ? { reference: String(item.reference) } : {}),
         }))
         .filter((item) => !existingIds.has(item.id));
       return [...normalized, ...previous];
@@ -278,12 +408,25 @@ function ZyledgerWorkspace({ user, onLogout, onUpdateUser }) {
   }
 
   const notifications = [];
-  if (settings.lowBalanceAlert && balance < 0) {
+  if (settings.lowBalanceAlert) {
+    const threshold = Number(settings.lowBalanceThreshold) || 0;
+    for (const account of accountStats) {
+      if (account.currentBalance < threshold) {
+        notifications.push({
+          id: `low-${account.id}`,
+          title: `${account.name} is low`,
+          detail: `Balance is ${money(account.currentBalance)}, below ${money(threshold)}.`,
+          tone: "warning",
+        });
+      }
+    }
+  }
+  if (outstanding.unpaidCount > 0) {
     notifications.push({
-      id: "negative-balance",
-      title: "Negative balance alert",
-      detail: `Expenses exceed income by ${money(Math.abs(balance))}.`,
-      tone: "warning",
+      id: "unpaid",
+      title: "Unpaid entries",
+      detail: `${money(outstanding.owedToYou)} is owed to you. You owe ${money(outstanding.youOwe)}.`,
+      tone: "income",
     });
   }
   if (transactions.length > 0) {
@@ -316,6 +459,8 @@ function ZyledgerWorkspace({ user, onLogout, onUpdateUser }) {
       {activePage === "Dashboard" && (
         <DashboardPage
           transactions={transactions}
+          contacts={contacts}
+          cashBalance={cashBalance}
           money={money}
           notifications={notifications}
           hasUnreadNotifications={hasUnreadNotifications}
@@ -328,6 +473,7 @@ function ZyledgerWorkspace({ user, onLogout, onUpdateUser }) {
           onAddTransaction={() => openModal()}
           onEditTransaction={openEditModal}
           onDeleteTransaction={deleteTransaction}
+          onOpenContacts={() => navigateTo("Contacts")}
         />
       )}
 
@@ -335,11 +481,13 @@ function ZyledgerWorkspace({ user, onLogout, onUpdateUser }) {
         <TransactionsPage
           transactions={transactions}
           accounts={accounts}
+          contacts={contacts}
           money={money}
           today={today}
           onAddTransaction={() => openModal()}
           onEditTransaction={openEditModal}
           onDeleteTransaction={deleteTransaction}
+          onToggleStatus={toggleTransactionStatus}
         />
       )}
 
@@ -364,6 +512,16 @@ function ZyledgerWorkspace({ user, onLogout, onUpdateUser }) {
         />
       )}
 
+      {activePage === "Contacts" && (
+        <ContactsPage
+          contacts={contacts}
+          transactions={transactions}
+          money={money}
+          onSaveContact={saveContact}
+          onDeleteContact={deleteContact}
+        />
+      )}
+
       {activePage === "Settings" && (
         <SettingsPage
           user={user}
@@ -372,6 +530,7 @@ function ZyledgerWorkspace({ user, onLogout, onUpdateUser }) {
           onLogout={onLogout}
           transactions={transactions}
           accounts={accounts}
+          contacts={contacts}
           onImportBackup={importBackup}
           onClearTransactions={() => setTransactions([])}
         />
@@ -389,6 +548,13 @@ function ZyledgerWorkspace({ user, onLogout, onUpdateUser }) {
         date={date}
         currency={settings.currency}
         accounts={accounts}
+        contacts={contacts}
+        incomeCategories={settings.incomeCategories}
+        expenseCategories={settings.expenseCategories}
+        status={status}
+        contactId={contactId}
+        paymentMethod={paymentMethod}
+        reference={reference}
         modalError={modalError}
         onClose={closeModal}
         onSubmit={saveTransaction}
@@ -399,6 +565,10 @@ function ZyledgerWorkspace({ user, onLogout, onUpdateUser }) {
         onChangeAccountId={setAccountId}
         onChangeToAccountId={setToAccountId}
         onChangeDate={setDate}
+        onChangeStatus={setStatus}
+        onChangeContactId={setContactId}
+        onChangePaymentMethod={setPaymentMethod}
+        onChangeReference={setReference}
       />
     </div>
   );

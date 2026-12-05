@@ -10,6 +10,7 @@ import {
   Trash2,
 } from "lucide-react";
 
+import { paymentMethodLabel } from "../utils/categories";
 import { downloadCsv } from "../utils/csv";
 
 const PAGE_SIZE = 10;
@@ -24,14 +25,17 @@ const SORT_OPTIONS = {
 export default function TransactionsPage({
   transactions,
   accounts,
+  contacts,
   money,
   today,
   onAddTransaction,
   onEditTransaction,
   onDeleteTransaction,
+  onToggleStatus,
 }) {
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("all");
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [accountFilter, setAccountFilter] = useState("all");
   const [dateFrom, setDateFrom] = useState("");
@@ -40,6 +44,7 @@ export default function TransactionsPage({
   const [currentPage, setCurrentPage] = useState(1);
 
   const accountNames = new Map(accounts.map((acc) => [acc.id, acc.name]));
+  const contactNames = new Map(contacts.map((contact) => [contact.id, contact.name]));
   const defaultAccountId = accounts[0]?.id || "main";
   const defaultAccountName = accounts[0]?.name || "Main Business Account";
 
@@ -49,6 +54,13 @@ export default function TransactionsPage({
     .filter((item) => {
       const accountId = item.accountId || defaultAccountId;
       if (typeFilter !== "all" && item.type !== typeFilter) return false;
+      if (statusFilter === "unpaid" && item.status !== "unpaid") return false;
+      if (
+        statusFilter === "paid" &&
+        (item.type === "transfer" || item.status === "unpaid")
+      ) {
+        return false;
+      }
       if (categoryFilter !== "all" && item.category !== categoryFilter) return false;
       if (
         accountFilter !== "all" &&
@@ -61,7 +73,9 @@ export default function TransactionsPage({
       if (dateTo && item.date > dateTo) return false;
       if (
         search.trim() &&
-        !`${item.description} ${item.category}`
+        !`${item.description} ${item.category} ${item.reference || ""} ${
+          contactNames.get(item.contactId) || ""
+        } ${item.paymentMethod ? paymentMethodLabel(item.paymentMethod) : ""}`
           .toLowerCase()
           .includes(search.trim().toLowerCase())
       ) {
@@ -90,6 +104,7 @@ export default function TransactionsPage({
   const hasActiveFilters =
     Boolean(search.trim()) ||
     typeFilter !== "all" ||
+    statusFilter !== "all" ||
     categoryFilter !== "all" ||
     accountFilter !== "all" ||
     Boolean(dateFrom) ||
@@ -107,6 +122,7 @@ export default function TransactionsPage({
   function clearFilters() {
     setSearch("");
     setTypeFilter("all");
+    setStatusFilter("all");
     setCategoryFilter("all");
     setAccountFilter("all");
     setDateFrom("");
@@ -116,12 +132,27 @@ export default function TransactionsPage({
 
   function exportFilteredCsv() {
     const rows = [
-      ["Date", "Description", "Category", "Account", "Type", "Amount"],
+      [
+        "Date",
+        "Description",
+        "Category",
+        "Account",
+        "Contact",
+        "Status",
+        "Payment method",
+        "Reference",
+        "Type",
+        "Amount",
+      ],
       ...filteredTransactions.map((item) => [
         item.date,
         item.description,
         item.category,
         formatAccountLabel(item),
+        contactNames.get(item.contactId) || "",
+        item.type === "transfer" ? "Paid" : item.status === "unpaid" ? "Unpaid" : "Paid",
+        item.type === "transfer" ? "" : paymentMethodLabel(item.paymentMethod),
+        item.reference || "",
         item.type,
         item.amount,
       ]),
@@ -163,7 +194,7 @@ export default function TransactionsPage({
           <Search size={17} />
           <input
             type="search"
-            placeholder="Search description or category..."
+            placeholder="Search description, contact, or reference..."
             value={search}
             onChange={(e) => {
               setSearch(e.target.value);
@@ -185,6 +216,20 @@ export default function TransactionsPage({
           <option value="income">Income</option>
           <option value="expense">Expense</option>
           <option value="transfer">Transfer</option>
+        </select>
+
+        <select
+          className="filter-select"
+          aria-label="Filter by payment status"
+          value={statusFilter}
+          onChange={(e) => {
+            setStatusFilter(e.target.value);
+            setCurrentPage(1);
+          }}
+        >
+          <option value="all">Paid and unpaid</option>
+          <option value="paid">Paid</option>
+          <option value="unpaid">Unpaid</option>
         </select>
 
         <select
@@ -302,6 +347,17 @@ export default function TransactionsPage({
                 <tr key={item.id}>
                   <td className="transaction-name">
                     <strong>{item.description}</strong>
+                    <span className="entry-meta">
+                      {[
+                        contactNames.get(item.contactId),
+                        item.paymentMethod
+                          ? paymentMethodLabel(item.paymentMethod)
+                          : "",
+                        item.reference,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </span>
                   </td>
                   <td>{item.date}</td>
                   <td>{item.category}</td>
@@ -326,9 +382,35 @@ export default function TransactionsPage({
                     <span className={`type-badge ${item.type}`}>
                       {item.type}
                     </span>
+                    {item.type !== "transfer" && (
+                      <span
+                        className={`type-badge ${
+                          item.status === "unpaid" ? "unpaid" : "paid"
+                        }`}
+                      >
+                        {item.status === "unpaid" ? "unpaid" : "paid"}
+                      </span>
+                    )}
                   </td>
                   <td>
                     <div className="row-actions">
+                      {item.type !== "transfer" && (
+                        <button
+                          type="button"
+                          className="edit-button"
+                          onClick={() => onToggleStatus(item.id)}
+                          aria-label={
+                            item.status === "unpaid"
+                              ? `Mark ${item.description} paid`
+                              : `Mark ${item.description} unpaid`
+                          }
+                          title={
+                            item.status === "unpaid" ? "Mark paid" : "Mark unpaid"
+                          }
+                        >
+                          {item.status === "unpaid" ? "Pay" : "Unpaid"}
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="edit-button"

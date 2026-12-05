@@ -5,6 +5,7 @@ import {
   LogOut,
   Menu,
   Settings,
+  Users,
   Wallet,
   X,
 } from "lucide-react";
@@ -14,6 +15,7 @@ const NAV_ITEMS = [
   { id: "Transactions", label: "Transactions", icon: ArrowLeftRight },
   { id: "Reports", label: "Reports", icon: FileText },
   { id: "Accounts", label: "Accounts", icon: Wallet },
+  { id: "Contacts", label: "Contacts", icon: Users },
 ];
 
 export default function Sidebar({

@@ -1,5 +1,11 @@
 import { useState } from "react";
-import { Check, Download, LogOut, Trash2, Upload } from "lucide-react";
+import { Check, Download, LogOut, Plus, Trash2, Upload, X } from "lucide-react";
+
+import {
+  DEFAULT_EXPENSE_CATEGORIES,
+  DEFAULT_INCOME_CATEGORIES,
+  normalizeCategoryList,
+} from "../utils/categories";
 
 const CURRENCIES = [
   { code: "NGN", label: "Nigerian Naira (NGN)" },
@@ -15,6 +21,7 @@ export default function SettingsPage({
   onLogout,
   transactions,
   accounts,
+  contacts,
   onImportBackup,
   onClearTransactions,
 }) {
@@ -24,6 +31,17 @@ export default function SettingsPage({
   const [lowBalanceAlert, setLowBalanceAlert] = useState(
     settings.lowBalanceAlert
   );
+  const [lowBalanceThreshold, setLowBalanceThreshold] = useState(
+    String(settings.lowBalanceThreshold ?? 0)
+  );
+  const [incomeCategories, setIncomeCategories] = useState(
+    settings.incomeCategories || DEFAULT_INCOME_CATEGORIES
+  );
+  const [expenseCategories, setExpenseCategories] = useState(
+    settings.expenseCategories || DEFAULT_EXPENSE_CATEGORIES
+  );
+  const [newIncomeCategory, setNewIncomeCategory] = useState("");
+  const [newExpenseCategory, setNewExpenseCategory] = useState("");
   const [savedNotice, setSavedNotice] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [importMessage, setImportMessage] = useState("");
@@ -35,6 +53,15 @@ export default function SettingsPage({
       accountLabel: accountLabel.trim() || "Business account",
       currency,
       lowBalanceAlert,
+      lowBalanceThreshold: Number(lowBalanceThreshold) || 0,
+      incomeCategories: normalizeCategoryList(
+        incomeCategories,
+        DEFAULT_INCOME_CATEGORIES
+      ),
+      expenseCategories: normalizeCategoryList(
+        expenseCategories,
+        DEFAULT_EXPENSE_CATEGORIES
+      ),
     });
     setSavedNotice(true);
     setTimeout(() => setSavedNotice(false), 2500);
@@ -46,6 +73,7 @@ export default function SettingsPage({
       transactions,
       accounts,
       settings,
+      contacts,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
       type: "application/json",
@@ -93,9 +121,17 @@ export default function SettingsPage({
             ? parsed.settings
             : null;
 
+        const validContacts = Array.isArray(parsed.contacts)
+          ? parsed.contacts.filter(
+              (item) =>
+                item && typeof item.id === "string" && typeof item.name === "string"
+            )
+          : null;
+
         onImportBackup({
           transactions: validTransactions,
           accounts: validAccounts,
+          contacts: validContacts,
           settings: importedSettings,
         });
 
@@ -106,12 +142,32 @@ export default function SettingsPage({
           if (typeof importedSettings.lowBalanceAlert === "boolean") {
             setLowBalanceAlert(importedSettings.lowBalanceAlert);
           }
+          if (importedSettings.lowBalanceThreshold !== undefined) {
+            setLowBalanceThreshold(String(Number(importedSettings.lowBalanceThreshold) || 0));
+          }
+          if (Array.isArray(importedSettings.incomeCategories)) {
+            setIncomeCategories(
+              normalizeCategoryList(
+                importedSettings.incomeCategories,
+                DEFAULT_INCOME_CATEGORIES
+              )
+            );
+          }
+          if (Array.isArray(importedSettings.expenseCategories)) {
+            setExpenseCategories(
+              normalizeCategoryList(
+                importedSettings.expenseCategories,
+                DEFAULT_EXPENSE_CATEGORIES
+              )
+            );
+          }
         }
 
+        const contactCount = validContacts ? validContacts.length : 0;
         setImportMessage(
           `Imported ${validTransactions.length} transactions${
-            validAccounts ? ` and ${validAccounts.length} accounts` : ""
-          }.`
+            validAccounts ? `, ${validAccounts.length} accounts` : ""
+          }${contactCount ? `, and ${contactCount} contacts` : ""}.`
         );
       } catch {
         setImportMessage("Could not parse JSON file.");
@@ -182,8 +238,19 @@ export default function SettingsPage({
               checked={lowBalanceAlert}
               onChange={(e) => setLowBalanceAlert(e.target.checked)}
             />
-            <span>Show negative balance alerts in notifications</span>
+            <span>Alert when an account falls below this amount</span>
           </label>
+
+          <label htmlFor="low-balance-threshold">Low-balance amount</label>
+          <input
+            id="low-balance-threshold"
+            type="number"
+            min="0"
+            step="0.01"
+            value={lowBalanceThreshold}
+            onChange={(e) => setLowBalanceThreshold(e.target.value)}
+            disabled={!lowBalanceAlert}
+          />
 
           <button type="submit" className="submit-button">
             Save preferences
@@ -196,8 +263,8 @@ export default function SettingsPage({
           </div>
           <p className="settings-description">
             Your records are stored locally in this browser. Export a full JSON
-            backup (transactions, accounts, and settings) to keep a copy or
-            restore on another device.
+            backup (transactions, accounts, contacts, and settings) to keep a
+            copy or restore on another device.
           </p>
 
           <div className="settings-actions">
@@ -282,7 +349,101 @@ export default function SettingsPage({
             )}
           </div>
         </div>
+
+        <div className="settings-card">
+          <div className="settings-card-header">
+            <h3>Categories</h3>
+          </div>
+          <p className="settings-description">
+            Add the income and expense categories this business actually uses.
+            Save preferences to apply them to new transactions.
+          </p>
+
+          <CategoryEditor
+            label="Income categories"
+            inputId="new-income-category"
+            categories={incomeCategories}
+            draft={newIncomeCategory}
+            onDraftChange={setNewIncomeCategory}
+            onChange={setIncomeCategories}
+          />
+
+          <CategoryEditor
+            label="Expense categories"
+            inputId="new-expense-category"
+            categories={expenseCategories}
+            draft={newExpenseCategory}
+            onDraftChange={setNewExpenseCategory}
+            onChange={setExpenseCategories}
+          />
+
+          <button type="button" className="submit-button" onClick={handleSave}>
+            Save preferences
+          </button>
+        </div>
       </section>
     </main>
+  );
+}
+
+function CategoryEditor({
+  label,
+  inputId,
+  categories,
+  draft,
+  onDraftChange,
+  onChange,
+}) {
+  function addCategory() {
+    const name = draft.trim();
+    if (!name) return;
+    if (categories.some((item) => item.toLowerCase() === name.toLowerCase())) {
+      onDraftChange("");
+      return;
+    }
+    onChange([...categories, name]);
+    onDraftChange("");
+  }
+
+  return (
+    <div className="category-editor">
+      <label htmlFor={inputId}>{label}</label>
+      <div className="category-add-row">
+        <input
+          id={inputId}
+          type="text"
+          value={draft}
+          onChange={(e) => onDraftChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              addCategory();
+            }
+          }}
+          placeholder="Add a category"
+        />
+        <button type="button" className="secondary-button" onClick={addCategory}>
+          <Plus size={15} />
+          Add
+        </button>
+      </div>
+      <ul className="category-chip-list">
+        {categories.map((category) => (
+          <li key={category}>
+            <span>{category}</span>
+            <button
+              type="button"
+              aria-label={`Remove ${category}`}
+              disabled={categories.length === 1}
+              onClick={() =>
+                onChange(categories.filter((item) => item !== category))
+              }
+            >
+              <X size={13} />
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }

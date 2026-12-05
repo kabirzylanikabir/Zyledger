@@ -9,8 +9,27 @@ import {
   Printer,
 } from "lucide-react";
 
+import { paymentMethodLabel } from "../utils/categories";
 import { downloadCsv } from "../utils/csv";
-import { summarizeByCategory } from "../utils/ledger";
+import {
+  compareRecentMonths,
+  isSettled,
+  percentChange,
+  summarizeByCategory,
+} from "../utils/ledger";
+
+function deltaTone(delta, invert) {
+  if (!delta) return "flat";
+  const improved = invert ? delta < 0 : delta > 0;
+  return improved ? "up" : "down";
+}
+
+function formatChange(current, previous) {
+  const change = percentChange(current, previous);
+  if (change === null) return "New";
+  const sign = change > 0 ? "+" : "";
+  return `${sign}${change.toFixed(1)}%`;
+}
 
 function getPeriodDescription(period, today, customStart, customEnd) {
   if (period === "month") {
@@ -97,7 +116,12 @@ export default function ReportsPage({
   const [customStart, setCustomStart] = useState(`${today.slice(0, 7)}-01`);
   const [customEnd, setCustomEnd] = useState(today);
 
-  const reportTransactions = [...transactions]
+  const comparison = compareRecentMonths(
+    transactions,
+    new Date(`${today}T00:00:00`)
+  );
+
+  const periodTransactions = [...transactions]
     .filter((transaction) => {
       if (transaction.type === "transfer") return false;
       if (reportPeriod === "all") return true;
@@ -115,6 +139,9 @@ export default function ReportsPage({
       return true;
     })
     .sort((a, b) => b.date.localeCompare(a.date));
+
+  const reportTransactions = periodTransactions.filter(isSettled);
+  const unpaidTransactions = periodTransactions.filter((item) => !isSettled(item));
 
   const incomeTransactions = reportTransactions.filter(
     (item) => item.type === "income"
@@ -141,6 +168,23 @@ export default function ReportsPage({
     reportExpenses
   );
 
+  const methodItems = reportTransactions.map((item) => ({
+    ...item,
+    category: paymentMethodLabel(item.paymentMethod),
+  }));
+  const methodTotal = methodItems.reduce(
+    (total, item) => total + Number(item.amount),
+    0
+  );
+  const byPaymentMethod = summarizeByCategory(methodItems, methodTotal);
+
+  const unpaidIncome = unpaidTransactions
+    .filter((item) => item.type === "income")
+    .reduce((total, item) => total + Number(item.amount), 0);
+  const unpaidExpenses = unpaidTransactions
+    .filter((item) => item.type === "expense")
+    .reduce((total, item) => total + Number(item.amount), 0);
+
   const periodLabel = getPeriodDescription(
     reportPeriod,
     today,
@@ -151,15 +195,20 @@ export default function ReportsPage({
   function exportCsv() {
     const rows = [
       ["Zyledger Profit & Loss Statement", periodLabel],
+      ["Totals include paid entries only"],
       ["Total Revenue", reportIncome],
       ["Total Expenses", reportExpenses],
       ["Net Profit", reportProfit],
+      ["Unpaid income in period", unpaidIncome],
+      ["Unpaid expenses in period", unpaidExpenses],
       [],
-      ["Date", "Description", "Category", "Type", "Amount"],
-      ...reportTransactions.map((item) => [
+      ["Date", "Description", "Category", "Status", "Payment method", "Type", "Amount"],
+      ...periodTransactions.map((item) => [
         item.date,
         item.description,
         item.category,
+        item.status === "unpaid" ? "Unpaid" : "Paid",
+        paymentMethodLabel(item.paymentMethod),
         item.type,
         item.amount,
       ]),
@@ -214,7 +263,7 @@ export default function ReportsPage({
             type="button"
             className="secondary-button"
             onClick={exportCsv}
-            disabled={reportTransactions.length === 0}
+            disabled={periodTransactions.length === 0}
           >
             <Download size={16} />
             Export CSV
@@ -231,6 +280,44 @@ export default function ReportsPage({
         </div>
       </header>
 
+      <section className="comparison report-comparison">
+        <div className="section-heading">
+          <div>
+            <h3>This month vs last month</h3>
+            <p>
+              Paid activity for {comparison.current.label} against{" "}
+              {comparison.previous.label}.
+            </p>
+          </div>
+        </div>
+        <div className="comparison-grid">
+          {[
+            ["Income", comparison.current.income, comparison.previous.income],
+            [
+              "Expenses",
+              comparison.current.expenses,
+              comparison.previous.expenses,
+              true,
+            ],
+            ["Profit", comparison.current.profit, comparison.previous.profit],
+          ].map(([label, current, previous, invert]) => {
+            const delta = current - previous;
+            return (
+              <div className="compare-card" key={label}>
+                <span>{label}</span>
+                <strong>{money(current)}</strong>
+                <small>
+                  {comparison.previous.label}: {money(previous)}
+                </small>
+                <em className={`compare-delta ${deltaTone(delta, invert)}`}>
+                  {formatChange(current, previous)}
+                </em>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
       <section className="overview report-summary">
         <div className="stats">
           <div className="stat-card">
@@ -240,8 +327,9 @@ export default function ReportsPage({
             </div>
             <h1 className="income-stat">{money(reportIncome)}</h1>
             <small>
-              {incomeTransactions.length}{" "}
-              {incomeTransactions.length === 1 ? "income entry" : "income entries"}
+              {incomeTransactions.length} paid{" "}
+              {incomeTransactions.length === 1 ? "entry" : "entries"}
+              {unpaidIncome > 0 ? `. ${money(unpaidIncome)} still unpaid` : ""}
             </small>
           </div>
 
@@ -252,10 +340,9 @@ export default function ReportsPage({
             </div>
             <h1 className="expense-stat">{money(reportExpenses)}</h1>
             <small>
-              {expenseTransactions.length}{" "}
-              {expenseTransactions.length === 1
-                ? "expense entry"
-                : "expense entries"}
+              {expenseTransactions.length} paid{" "}
+              {expenseTransactions.length === 1 ? "entry" : "entries"}
+              {unpaidExpenses > 0 ? `. ${money(unpaidExpenses)} still unpaid` : ""}
             </small>
           </div>
 
@@ -270,7 +357,7 @@ export default function ReportsPage({
             <small>
               {profitMargin !== null
                 ? `${profitMargin}% profit margin`
-                : "No revenue in this period"}
+                : "No paid revenue in this period"}
             </small>
           </div>
         </div>
@@ -279,7 +366,7 @@ export default function ReportsPage({
       <section className="report-breakdowns">
         <CategoryBreakdown
           title="Revenue by Category"
-          emptyText="No income recorded for this period."
+          emptyText="No paid income recorded for this period."
           items={incomeByCategory}
           total={reportIncome}
           barClassName="income-fill"
@@ -288,10 +375,19 @@ export default function ReportsPage({
 
         <CategoryBreakdown
           title="Expenses by Category"
-          emptyText="No expenses recorded for this period."
+          emptyText="No paid expenses recorded for this period."
           items={expenseByCategory}
           total={reportExpenses}
           barClassName="expense-fill"
+          money={money}
+        />
+
+        <CategoryBreakdown
+          title="By payment method"
+          emptyText="No paid entries in this period."
+          items={byPaymentMethod}
+          total={methodTotal}
+          barClassName="income-fill"
           money={money}
         />
       </section>
@@ -303,8 +399,8 @@ export default function ReportsPage({
             <p>Transactions included in this reporting period.</p>
           </div>
           <span className="transaction-count">
-            {reportTransactions.length}{" "}
-            {reportTransactions.length === 1 ? "record" : "records"}
+            {periodTransactions.length}{" "}
+            {periodTransactions.length === 1 ? "record" : "records"}
           </span>
         </div>
 
@@ -320,11 +416,14 @@ export default function ReportsPage({
               </tr>
             </thead>
             <tbody>
-              {reportTransactions.length > 0 ? (
-                reportTransactions.map((item) => (
+              {periodTransactions.length > 0 ? (
+                periodTransactions.map((item) => (
                   <tr key={item.id}>
                     <td className="transaction-name">
                       <strong>{item.description}</strong>
+                      {item.status === "unpaid" && (
+                        <span className="entry-meta">Unpaid, excluded from totals</span>
+                      )}
                     </td>
                     <td>{item.date}</td>
                     <td>{item.category}</td>

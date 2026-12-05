@@ -50,6 +50,7 @@ export function getUserStorageKeys(userId) {
   return {
     transactions: `zyledger-transactions-${userId}`,
     accounts: `zyledger-accounts-${userId}`,
+    contacts: `zyledger-contacts-${userId}`,
     settings: `zyledger-settings-${userId}`,
   };
 }

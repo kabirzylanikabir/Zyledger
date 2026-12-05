@@ -316,6 +316,88 @@ button {
   gap: 20px;
 }
 
+.stats-secondary {
+  grid-template-columns: repeat(2, 1fr);
+  margin-top: 16px;
+}
+
+.stat-link {
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.stat-link:hover {
+  border-color: #153c35;
+}
+
+.entry-meta {
+  display: block;
+  margin-top: 4px;
+  font-size: 11px;
+  color: #89958e;
+  font-weight: 500;
+}
+
+.entry-meta:empty {
+  display: none;
+}
+
+.comparison {
+  margin-top: 28px;
+}
+
+.comparison-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+}
+
+.compare-card {
+  background: white;
+  border: 1px solid #e9eeeb;
+  border-radius: 12px;
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.compare-card span,
+.compare-card small {
+  color: #718078;
+  font-size: 12px;
+}
+
+.compare-card strong {
+  font-size: 22px;
+  color: #172a25;
+}
+
+.compare-delta {
+  font-style: normal;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.compare-delta.up {
+  color: #168653;
+}
+
+.compare-delta.down {
+  color: #d35c5c;
+}
+
+.compare-delta.flat {
+  color: #718078;
+}
+
+.report-comparison {
+  margin-top: 28px;
+}
+
 .stat-card {
   background: white;
   padding: 23px;
@@ -404,7 +486,9 @@ th {
     padding: 25px;
   }
 
-  .stats {
+  .stats,
+  .stats-secondary,
+  .comparison-grid {
     grid-template-columns: 1fr;
   }
 }
@@ -582,9 +666,19 @@ tr:last-child td {
   color: #d35c5c;
 }
 
-.type-badge.transfer {
+.type-badge.transfer,
+.type-badge.paid {
   background: #edf4f0;
   color: #153c35;
+}
+
+.type-badge.unpaid {
+  background: #fff6e8;
+  color: #9a6408;
+}
+
+.type-badge + .type-badge {
+  margin-left: 6px;
 }
 
 .row-actions {
@@ -1097,7 +1191,7 @@ tr:last-child td {
 
 .report-breakdowns {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
   gap: 20px;
   margin-top: 28px;
 }
@@ -1432,6 +1526,7 @@ tr:last-child td {
 }
 
 .settings-card input[type="text"],
+.settings-card input[type="number"],
 .settings-card select {
   width: 100%;
   padding: 12px;
@@ -1445,6 +1540,7 @@ tr:last-child td {
 }
 
 .settings-card input[type="text"]:focus,
+.settings-card input[type="number"]:focus,
 .settings-card select:focus {
   border-color: #153c35;
 }
@@ -1572,6 +1668,56 @@ tr:last-child td {
 .account-session-box span {
   font-size: 12px;
   color: #718078;
+}
+
+.category-editor {
+  margin-top: 16px;
+}
+
+.category-add-row {
+  display: flex;
+  gap: 8px;
+}
+
+.category-add-row input {
+  flex: 1;
+}
+
+.category-chip-list {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.category-chip-list li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #edf4f0;
+  color: #153c35;
+  border-radius: 999px;
+  padding: 6px 8px 6px 12px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.category-chip-list button {
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 50%;
+  background: white;
+  color: #52645b;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.category-chip-list button:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 
 /* Authentication pages */

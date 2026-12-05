@@ -6,16 +6,7 @@ import {
   X,
 } from "lucide-react";
 
-const INCOME_CATEGORIES = ["Sales", "Services", "Other income"];
-const EXPENSE_CATEGORIES = [
-  "Supplies",
-  "Rent",
-  "Transport",
-  "Salaries",
-  "Utilities",
-  "Marketing",
-  "Other expense",
-];
+import { PAYMENT_METHODS, withCurrentCategory } from "../utils/categories";
 
 export default function TransactionModal({
   isOpen,
@@ -29,6 +20,13 @@ export default function TransactionModal({
   date,
   currency,
   accounts,
+  contacts,
+  incomeCategories,
+  expenseCategories,
+  status,
+  contactId,
+  paymentMethod,
+  reference,
   modalError,
   onClose,
   onSubmit,
@@ -39,11 +37,20 @@ export default function TransactionModal({
   onChangeAccountId,
   onChangeToAccountId,
   onChangeDate,
+  onChangeStatus,
+  onChangeContactId,
+  onChangePaymentMethod,
+  onChangeReference,
 }) {
   if (!isOpen) return null;
 
-  const categories =
-    type === "income" ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
+  const categories = withCurrentCategory(
+    type === "income" ? incomeCategories : expenseCategories,
+    category
+  );
+  const contactOptions = [...contacts].sort((a, b) =>
+    a.name.localeCompare(b.name)
+  );
 
   return (
     <div className="modal-overlay" onClick={onClose}>
@@ -182,6 +189,59 @@ export default function TransactionModal({
                   <option key={item}>{item}</option>
                 ))}
               </select>
+
+              <label htmlFor="contact">Contact (optional)</label>
+              <select
+                id="contact"
+                value={contactId}
+                onChange={(e) => onChangeContactId(e.target.value)}
+              >
+                <option value="">No contact</option>
+                {contactOptions.map((contact) => (
+                  <option key={contact.id} value={contact.id}>
+                    {contact.name}
+                  </option>
+                ))}
+              </select>
+
+              <label htmlFor="status">Payment status</label>
+              <select
+                id="status"
+                value={status}
+                onChange={(e) => onChangeStatus(e.target.value)}
+              >
+                <option value="paid">Paid — counts in the account balance</option>
+                <option value="unpaid">
+                  Unpaid — {type === "income" ? "they still owe you" : "you still owe this"}
+                </option>
+              </select>
+
+              {status === "paid" && (
+                <>
+                  <label htmlFor="payment-method">Payment method</label>
+                  <select
+                    id="payment-method"
+                    value={paymentMethod}
+                    onChange={(e) => onChangePaymentMethod(e.target.value)}
+                  >
+                    <option value="">Not specified</option>
+                    {PAYMENT_METHODS.map((method) => (
+                      <option key={method.id} value={method.id}>
+                        {method.label}
+                      </option>
+                    ))}
+                  </select>
+                </>
+              )}
+
+              <label htmlFor="reference">Reference (optional)</label>
+              <input
+                id="reference"
+                type="text"
+                placeholder="Receipt, transfer, or POS reference"
+                value={reference}
+                onChange={(e) => onChangeReference(e.target.value)}
+              />
             </>
           )}
 

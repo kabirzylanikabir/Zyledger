@@ -12,10 +12,32 @@ import {
   X,
 } from "lucide-react";
 
-import { computeMonthlySeries, computeTotals } from "../utils/ledger";
+import { paymentMethodLabel } from "../utils/categories";
+import {
+  compareRecentMonths,
+  computeMonthlySeries,
+  computeOutstanding,
+  computeTotals,
+  percentChange,
+} from "../utils/ledger";
+
+function deltaTone(delta, invert) {
+  if (!delta) return "flat";
+  const improved = invert ? delta < 0 : delta > 0;
+  return improved ? "up" : "down";
+}
+
+function formatChange(current, previous) {
+  const change = percentChange(current, previous);
+  if (change === null) return "New";
+  const sign = change > 0 ? "+" : "";
+  return `${sign}${change.toFixed(1)}%`;
+}
 
 export default function DashboardPage({
   transactions,
+  contacts,
+  cashBalance,
   money,
   notifications,
   hasUnreadNotifications,
@@ -25,11 +47,15 @@ export default function DashboardPage({
   onAddTransaction,
   onEditTransaction,
   onDeleteTransaction,
+  onOpenContacts,
 }) {
   const [search, setSearch] = useState("");
 
-  const { totalIncome, totalExpenses, balance } = computeTotals(transactions);
+  const { totalIncome, totalExpenses } = computeTotals(transactions);
+  const outstanding = computeOutstanding(transactions);
+  const comparison = compareRecentMonths(transactions);
   const monthlyData = computeMonthlySeries(transactions);
+  const contactNames = new Map(contacts.map((contact) => [contact.id, contact.name]));
   const maxMonthlyValue = Math.max(
     1,
     ...monthlyData.flatMap((month) => [month.income, month.expenses])
@@ -139,8 +165,8 @@ export default function DashboardPage({
               <span>Total balance</span>
               <Wallet size={19} />
             </div>
-            <h1>{money(balance)}</h1>
-            <small>Income minus expenses</small>
+            <h1>{money(cashBalance)}</h1>
+            <small>Cash across every account</small>
           </div>
 
           <div className="stat-card">
@@ -149,7 +175,7 @@ export default function DashboardPage({
               <ArrowDownRight size={19} />
             </div>
             <h1>{money(totalIncome)}</h1>
-            <small>Total money received</small>
+            <small>Paid income only</small>
           </div>
 
           <div className="stat-card">
@@ -158,8 +184,83 @@ export default function DashboardPage({
               <ArrowUpRight size={19} />
             </div>
             <h1>{money(totalExpenses)}</h1>
-            <small>Total money spent</small>
+            <small>Paid expenses only</small>
           </div>
+        </div>
+
+        <div className="stats stats-secondary">
+          <button
+            type="button"
+            className="stat-card stat-link"
+            onClick={onOpenContacts}
+          >
+            <div className="stat-top">
+              <span>Owed to you</span>
+              <ArrowDownRight size={19} />
+            </div>
+            <h1 className="income-stat">{money(outstanding.owedToYou)}</h1>
+            <small>Unpaid sales and other income</small>
+          </button>
+
+          <button
+            type="button"
+            className="stat-card stat-link"
+            onClick={onOpenContacts}
+          >
+            <div className="stat-top">
+              <span>You owe</span>
+              <ArrowUpRight size={19} />
+            </div>
+            <h1 className="expense-stat">{money(outstanding.youOwe)}</h1>
+            <small>Bills recorded but not paid yet</small>
+          </button>
+        </div>
+      </section>
+
+      <section className="comparison">
+        <div className="section-heading">
+          <div>
+            <h3>This month vs last month</h3>
+            <p>
+              Paid income, expenses, and profit for {comparison.current.label} against{" "}
+              {comparison.previous.label}.
+            </p>
+          </div>
+        </div>
+
+        <div className="comparison-grid">
+          {[
+            {
+              label: "Income",
+              current: comparison.current.income,
+              previous: comparison.previous.income,
+            },
+            {
+              label: "Expenses",
+              current: comparison.current.expenses,
+              previous: comparison.previous.expenses,
+              invert: true,
+            },
+            {
+              label: "Profit",
+              current: comparison.current.profit,
+              previous: comparison.previous.profit,
+            },
+          ].map((item) => {
+            const delta = item.current - item.previous;
+            return (
+              <div className="compare-card" key={item.label}>
+                <span>{item.label}</span>
+                <strong>{money(item.current)}</strong>
+                <small>
+                  {comparison.previous.label}: {money(item.previous)}
+                </small>
+                <em className={`compare-delta ${deltaTone(delta, item.invert)}`}>
+                  {formatChange(item.current, item.previous)}
+                </em>
+              </div>
+            );
+          })}
         </div>
       </section>
 
@@ -242,6 +343,18 @@ export default function DashboardPage({
                   <tr key={item.id}>
                     <td className="transaction-name">
                       <strong>{item.description}</strong>
+                      <span className="entry-meta">
+                        {[
+                          item.status === "unpaid" ? "Unpaid" : "",
+                          contactNames.get(item.contactId),
+                          item.paymentMethod
+                            ? paymentMethodLabel(item.paymentMethod)
+                            : "",
+                          item.reference,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </span>
                     </td>
 
                     <td>{item.date}</td>

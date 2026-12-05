@@ -1,16 +1,18 @@
 # Zyledger
 
-Zyledger is a responsive, browser-based bookkeeping dashboard for small businesses. Track income, expenses, account balances, and transfers; review financial reports; and export or back up your records. It is built with React and Vite and stores its data locally in the browser.
+Zyledger is a responsive, browser-based bookkeeping dashboard for small businesses. Track paid and unpaid income and expenses, account balances, transfers, and customer or supplier balances; review financial reports; and export or back up your records. It is built with React and Vite and stores its data locally in the browser.
 
 **Repository description:** A browser-based bookkeeping dashboard for small businesses to track transactions, accounts, and financial reports.
 
 ## Features
 
 - **Dashboard:** View total balance, income, expenses, and a six-month income-versus-expenses chart.
-- **Transactions:** Add, edit, delete, search, filter, sort, paginate, and export transaction records as CSV.
+- **Dashboard insights:** Compare paid income, expenses, and profit against the previous month; see outstanding balances and account alerts.
+- **Transactions:** Add, edit, delete, search, filter, sort, paginate, and export transaction records as CSV. Record payment status, method, reference, and an optional contact.
 - **Accounts:** Track multiple accounts, opening balances, inflows, and outflows; record transfers between accounts.
+- **Contacts:** Manage customers and suppliers and see unpaid balances linked to each contact.
 - **Reports:** Review profit and loss over preset or custom date ranges, inspect category breakdowns, export CSV, and print reports.
-- **Settings and data management:** Set business details and display currency, manage low-balance alerts, export or restore a JSON backup, and clear local data.
+- **Settings and data management:** Set business details, display currency, and custom income and expense categories; manage low-balance alerts; export or restore a JSON backup; and clear local transactions.
 - **Responsive interface:** Navigate the dashboard on desktop or mobile.
 
 ## Technology
