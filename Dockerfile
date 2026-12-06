@@ -12,6 +12,6 @@ COPY . .
 
 COPY nginx.conf /etc/nginx/http.d/default.conf
 
-EXPOSE 8080
+EXPOSE 3000
 
 CMD ["sh", "-c", "npm run build && nginx -g 'daemon off;'"]
