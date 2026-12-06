@@ -27,6 +27,9 @@ export default function Sidebar({
   onLogout,
   businessName,
   accountLabel,
+  businesses = [],
+  activeBusinessId,
+  onSelectBusiness,
 }) {
   const avatarInitial = businessName.trim().charAt(0).toUpperCase() || "L";
 
@@ -110,6 +113,22 @@ export default function Sidebar({
             <LogOut size={19} />
             Log out
           </button>
+
+          {businesses.length > 1 && (
+            <label className="business-switcher">
+              <span>BUSINESS</span>
+              <select
+                value={activeBusinessId}
+                onChange={(event) => onSelectBusiness(event.target.value)}
+              >
+                {businesses.map((business) => (
+                  <option key={business.id} value={business.id}>
+                    {business.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
 
           <button
             type="button"

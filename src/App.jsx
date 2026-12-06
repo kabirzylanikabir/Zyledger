@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import AuthPage from "./components/AuthPage";
+import BusinessSetupPage from "./components/BusinessSetupPage";
 import Sidebar from "./components/Sidebar";
 import DashboardPage from "./components/DashboardPage";
 import TransactionsPage from "./components/TransactionsPage";
@@ -11,10 +12,23 @@ import SettingsPage from "./components/SettingsPage";
 import TransactionModal from "./components/TransactionModal";
 import {
   getCurrentSession,
+  getLegacyUserId,
   getUserStorageKeys,
   logout,
-  updateSessionBusinessName,
+  subscribeToAuthChanges,
 } from "./utils/auth";
+import { isSupabaseConfigured } from "./lib/supabase";
+import {
+  createBusiness,
+  listBusinessesForUser,
+  updateBusiness,
+} from "./services/businesses";
+import {
+  deleteBusinessTransactions,
+  deleteTransaction as deleteRemoteTransaction,
+  listTransactions,
+  saveTransaction as saveRemoteTransaction,
+} from "./services/transactions";
 import {
   DEFAULT_EXPENSE_CATEGORIES,
   DEFAULT_INCOME_CATEGORIES,
@@ -74,22 +88,60 @@ function readStorage(key, fallback) {
   }
 }
 
-function ZyledgerWorkspace({ user, onLogout, onUpdateUser }) {
-  const storageKeys = getUserStorageKeys(user.id);
-  const [activePage, setActivePage] = useState("Dashboard");
-  const [transactions, setTransactions] = useState(() =>
-    readStorage(storageKeys.transactions, [])
+function readWorkspaceStorage(key, legacyKey, fallback) {
+  const saved = readStorage(key, null);
+  if (saved !== null) return saved;
+  return legacyKey ? readStorage(legacyKey, fallback) : fallback;
+}
+
+function ZyledgerWorkspace({
+  user,
+  business,
+  businesses,
+  onBusinessSelect,
+  onBusinessUpdated,
+  onLogout,
+  authError,
+}) {
+  const storageKeys = getUserStorageKeys(
+    user.id,
+    business.id,
+    getLegacyUserId(user.email)
   );
+  const [activePage, setActivePage] = useState("Dashboard");
+  const [transactions, setTransactions] = useState([]);
+  const [transactionsLoading, setTransactionsLoading] = useState(true);
+  const [workspaceError, setWorkspaceError] = useState("");
+  const [localTransactionCount, setLocalTransactionCount] = useState(0);
   const [accounts, setAccounts] = useState(() => {
-    const saved = readStorage(storageKeys.accounts, DEFAULT_ACCOUNTS);
+    const saved = readWorkspaceStorage(
+      storageKeys.accounts,
+      storageKeys.legacyAccounts,
+      DEFAULT_ACCOUNTS
+    );
     return Array.isArray(saved) && saved.length > 0 ? saved : DEFAULT_ACCOUNTS;
   });
   const [contacts, setContacts] = useState(() => {
-    const saved = readStorage(storageKeys.contacts, []);
+    const saved = readWorkspaceStorage(
+      storageKeys.contacts,
+      storageKeys.legacyContacts,
+      []
+    );
     return Array.isArray(saved) ? saved : [];
   });
   const [settings, setSettings] = useState(() =>
-    normalizeSettings(readStorage(storageKeys.settings, {}), user.businessName)
+    normalizeSettings(
+      {
+        ...readWorkspaceStorage(
+          storageKeys.settings,
+          storageKeys.legacySettings,
+          {}
+        ),
+        businessName: business.name,
+        currency: business.currency,
+      },
+      business.name
+    )
   );
 
   const [showModal, setShowModal] = useState(false);
@@ -113,8 +165,49 @@ function ZyledgerWorkspace({ user, onLogout, onUpdateUser }) {
   const money = (value) => formatMoney(value, settings.currency);
 
   useEffect(() => {
-    localStorage.setItem(storageKeys.transactions, JSON.stringify(transactions));
-  }, [storageKeys.transactions, transactions]);
+    let active = true;
+
+    listTransactions(business.id)
+      .then((items) => {
+        if (!active) return;
+        setTransactions(items);
+        const raw = localStorage.getItem(storageKeys.transactions);
+        if (!raw) {
+          setLocalTransactionCount(0);
+          return;
+        }
+        try {
+          const localItems = JSON.parse(raw);
+          if (!Array.isArray(localItems)) {
+            throw new Error("Local transactions are not in the expected format.");
+          }
+          const migratedIds = new Set(
+            items.map((item) => item._migrationSourceId).filter(Boolean)
+          );
+          setLocalTransactionCount(
+            localItems.filter(
+              (item) => !item?.id || !migratedIds.has(String(item.id))
+            ).length
+          );
+        } catch (error) {
+          setWorkspaceError(
+            `Local transaction data could not be checked for migration: ${error.message}`
+          );
+        }
+      })
+      .catch((error) => {
+        if (active) {
+          setWorkspaceError(error.message || "Could not load business transactions.");
+        }
+      })
+      .finally(() => {
+        if (active) setTransactionsLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [business.id, storageKeys.transactions]);
 
   useEffect(() => {
     localStorage.setItem(storageKeys.accounts, JSON.stringify(accounts));
@@ -128,15 +221,22 @@ function ZyledgerWorkspace({ user, onLogout, onUpdateUser }) {
     localStorage.setItem(storageKeys.settings, JSON.stringify(settings));
   }, [settings, storageKeys.settings]);
 
-  function handleSaveSettings(nextSettings) {
-    setSettings(nextSettings);
-    const updatedUser = updateSessionBusinessName(
-      user.id,
-      nextSettings.businessName
-    );
-    if (updatedUser) {
-      onUpdateUser(updatedUser);
+  async function handleSaveSettings(nextSettings) {
+    const businessChanged =
+      nextSettings.businessName !== business.name ||
+      nextSettings.currency !== business.currency;
+    if (businessChanged) {
+      if (business.role !== "owner" && business.role !== "admin") {
+        throw new Error("Only business owners and admins can update business details.");
+      }
+      const updatedBusiness = await updateBusiness(business.id, {
+        name: nextSettings.businessName,
+        currency: nextSettings.currency,
+      });
+      onBusinessUpdated(updatedBusiness);
     }
+
+    setSettings(nextSettings);
   }
 
   const accountStats = computeAccountStats(accounts, transactions);
@@ -242,11 +342,17 @@ function ZyledgerWorkspace({ user, onLogout, onUpdateUser }) {
     }
   }
 
-  function saveTransaction(e) {
+  async function saveTransaction(e) {
     e.preventDefault();
     setModalError("");
 
-    if (!description.trim() || !amount || Number(amount) <= 0) {
+    if (
+      !description.trim() ||
+      !amount ||
+      !Number.isFinite(Number(amount)) ||
+      Number(amount) <= 0
+    ) {
+      setModalError("Enter a description and an amount greater than zero.");
       return;
     }
 
@@ -258,7 +364,7 @@ function ZyledgerWorkspace({ user, onLogout, onUpdateUser }) {
 
     const settled = type === "transfer" || status !== "unpaid";
     const entry = {
-      id: editingId || crypto.randomUUID(),
+      ...(editingId ? { id: editingId } : {}),
       type,
       description: description.trim(),
       amount: Number(amount),
@@ -276,33 +382,51 @@ function ZyledgerWorkspace({ user, onLogout, onUpdateUser }) {
         : {}),
     };
 
-    if (editingId) {
+    try {
+      const saved = await saveRemoteTransaction(entry, business.id, user.id);
       setTransactions((previous) =>
-        previous.map((item) => (item.id === editingId ? entry : item))
+        editingId
+          ? previous.map((item) => (item.id === editingId ? saved : item))
+          : [saved, ...previous]
       );
-    } else {
-      setTransactions((previous) => [entry, ...previous]);
-      setNotificationsRead(false);
+      if (!editingId) {
+        setNotificationsRead(false);
+      }
+      setWorkspaceError("");
+      closeModal();
+    } catch (error) {
+      setModalError(error.message || "Could not save this transaction.");
     }
-
-    closeModal();
   }
 
-  function deleteTransaction(id) {
-    setTransactions((previous) => previous.filter((item) => item.id !== id));
+  async function deleteTransaction(id) {
+    try {
+      await deleteRemoteTransaction(id, business.id);
+      setTransactions((previous) => previous.filter((item) => item.id !== id));
+      setWorkspaceError("");
+    } catch (error) {
+      setWorkspaceError(error.message || "Could not delete this transaction.");
+    }
   }
 
-  function toggleTransactionStatus(id) {
-    setTransactions((previous) =>
-      previous.map((item) => {
-        if (item.id !== id || item.type === "transfer") return item;
-        return {
-          ...item,
-          status: item.status === "unpaid" ? "paid" : "unpaid",
-        };
-      })
-    );
-    setNotificationsRead(false);
+  async function toggleTransactionStatus(id) {
+    const item = transactions.find((transaction) => transaction.id === id);
+    if (!item || item.type === "transfer") return;
+
+    try {
+      const updated = await saveRemoteTransaction(
+        { ...item, status: item.status === "unpaid" ? "paid" : "unpaid" },
+        business.id,
+        user.id
+      );
+      setTransactions((previous) =>
+        previous.map((transaction) => (transaction.id === id ? updated : transaction))
+      );
+      setNotificationsRead(false);
+      setWorkspaceError("");
+    } catch (error) {
+      setWorkspaceError(error.message || "Could not update transaction status.");
+    }
   }
 
   function saveContact(contact) {
@@ -315,32 +439,79 @@ function ZyledgerWorkspace({ user, onLogout, onUpdateUser }) {
     });
   }
 
-  function deleteContact(id) {
-    setContacts((previous) => previous.filter((item) => item.id !== id));
-    setTransactions((previous) =>
-      previous.map((item) =>
-        item.contactId === id ? { ...item, contactId: undefined } : item
-      )
-    );
+  async function deleteContact(id) {
+    const updates = transactions.filter((item) => item.contactId === id);
+    const saved = [];
+    try {
+      for (const item of updates) {
+        saved.push(
+          await saveRemoteTransaction(
+            { ...item, contactId: undefined },
+            business.id,
+            user.id
+          )
+        );
+      }
+      const savedById = new Map(saved.map((item) => [item.id, item]));
+      setTransactions((previous) =>
+        previous.map((item) => savedById.get(item.id) || item)
+      );
+      setContacts((previous) => previous.filter((item) => item.id !== id));
+      setWorkspaceError("");
+    } catch (error) {
+      setWorkspaceError(
+        `Could not remove the contact from all linked transactions: ${error.message}`
+      );
+    }
   }
 
   function addAccount(newAccount) {
     setAccounts((previous) => [...previous, newAccount]);
   }
 
-  function deleteAccount(id) {
+  async function deleteAccount(id) {
     const fallbackId = accounts.find((acc) => acc.id !== id)?.id || "main";
-    setAccounts((previous) => previous.filter((acc) => acc.id !== id));
-    setTransactions((previous) =>
-      previous.map((item) => ({
+    const invalidTransfers = transactions.filter(
+      (item) =>
+        item.type === "transfer" &&
+        ((item.accountId === id && item.toAccountId === fallbackId) ||
+          (item.toAccountId === id && item.accountId === fallbackId))
+    );
+    if (invalidTransfers.length) {
+      setWorkspaceError(
+        "This account is part of a transfer with the remaining account. Edit or remove that transfer before deleting the account."
+      );
+      return;
+    }
+
+    const updates = transactions
+      .filter((item) => item.accountId === id || item.toAccountId === id)
+      .map((item) => ({
         ...item,
         accountId: item.accountId === id ? fallbackId : item.accountId,
         toAccountId: item.toAccountId === id ? fallbackId : item.toAccountId,
-      }))
-    );
+      }));
+    const saved = [];
+    try {
+      for (const item of updates) {
+        saved.push(
+          await saveRemoteTransaction(item, business.id, user.id)
+        );
+      }
+      const savedById = new Map(saved.map((item) => [item.id, item]));
+      setTransactions((previous) =>
+        previous.map((item) => savedById.get(item.id) || item)
+      );
+      setAccounts((previous) => previous.filter((acc) => acc.id !== id));
+      setWorkspaceError("");
+    } catch (error) {
+      setWorkspaceError(
+        `Could not move all transactions off this account: ${error.message}`
+      );
+    }
   }
 
-  function importBackup({
+  async function importBackup({
     transactions: importedTransactions,
     accounts: importedAccounts,
     contacts: importedContacts,
@@ -373,19 +544,29 @@ function ZyledgerWorkspace({ user, onLogout, onUpdateUser }) {
     if (importedSettings) {
       setSettings((previous) =>
         normalizeSettings(
-          { ...previous, ...importedSettings },
-          previous.businessName
+          {
+            ...previous,
+            ...importedSettings,
+            businessName: business.name,
+            currency: business.currency,
+          },
+          business.name
         )
       );
     }
 
     const defaultAccId =
       importedAccounts?.[0]?.id || accounts[0]?.id || "main";
-    setTransactions((previous) => {
-      const existingIds = new Set(previous.map((item) => item.id));
-      const normalized = importedTransactions
-        .map((item) => ({
-          id: item.id || crypto.randomUUID(),
+    const existingIds = new Set(
+      transactions
+        .flatMap((item) => [item.id, item._migrationSourceId])
+        .filter(Boolean)
+    );
+    const normalized = importedTransactions
+      .map((item) => {
+        const sourceId = String(item.id || crypto.randomUUID());
+        return {
+          id: sourceId,
           type: item.type,
           description: item.description.trim(),
           amount: Number(item.amount),
@@ -400,11 +581,107 @@ function ZyledgerWorkspace({ user, onLogout, onUpdateUser }) {
           ...(item.contactId ? { contactId: item.contactId } : {}),
           ...(item.paymentMethod ? { paymentMethod: item.paymentMethod } : {}),
           ...(item.reference ? { reference: String(item.reference) } : {}),
-        }))
-        .filter((item) => !existingIds.has(item.id));
-      return [...normalized, ...previous];
-    });
+          _migrationSourceId: sourceId,
+        };
+      })
+      .filter(
+        (item) =>
+          item._migrationSourceId &&
+          !existingIds.has(item._migrationSourceId) &&
+          !existingIds.has(item.id)
+      );
+
+    const saved = [];
+    try {
+      for (const item of normalized) {
+        const newEntry = { ...item, id: undefined };
+        saved.push(
+          await saveRemoteTransaction(newEntry, business.id, user.id)
+        );
+      }
+    } catch (error) {
+      if (saved.length) {
+        setTransactions((previous) => [...saved, ...previous]);
+      }
+      throw new Error(
+        `Imported ${saved.length} transactions before stopping: ${error.message}`,
+        { cause: error }
+      );
+    }
+    if (saved.length) setTransactions((previous) => [...saved, ...previous]);
     setNotificationsRead(false);
+    return saved.length;
+  }
+
+  async function migrateLocalTransactions() {
+    const raw = localStorage.getItem(storageKeys.transactions);
+    if (!raw) return 0;
+
+    let localItems;
+    try {
+      localItems = JSON.parse(raw);
+    } catch {
+      throw new Error(
+        "Local transactions are not valid JSON. Export a backup and repair the source before retrying."
+      );
+    }
+    if (!Array.isArray(localItems)) {
+      throw new Error("Local transactions are not in the expected list format.");
+    }
+
+    const alreadyMigrated = new Set(
+      transactions.map((item) => item._migrationSourceId).filter(Boolean)
+    );
+    if (localItems.some((item) => !item?.id)) {
+      throw new Error(
+        "Some local transactions do not have an ID. Export a JSON backup before migrating."
+      );
+    }
+    const localIds = localItems.map((item) => String(item.id));
+    if (new Set(localIds).size !== localIds.length) {
+      throw new Error(
+        "Local transactions contain duplicate IDs. Export a backup and resolve duplicates before migrating."
+      );
+    }
+    const pending = localItems.filter(
+      (item) => !alreadyMigrated.has(String(item.id))
+    );
+
+    const copied = [];
+    try {
+      for (const item of pending) {
+        const entry = {
+          ...item,
+          id: undefined,
+          date: item.date || item.transaction_date,
+          accountId: item.accountId || accounts[0]?.id || "main",
+          _migrationSourceId: String(item.id),
+        };
+        copied.push(
+          await saveRemoteTransaction(entry, business.id, user.id)
+        );
+      }
+    } catch (error) {
+      if (copied.length) {
+        setTransactions((previous) => [...copied, ...previous]);
+      }
+      throw new Error(
+        `Copied ${copied.length} transactions before stopping. The source data is untouched; retrying will skip copied records. ${error.message}`,
+        { cause: error }
+      );
+    }
+
+    if (copied.length) setTransactions((previous) => [...copied, ...previous]);
+    setLocalTransactionCount(0);
+    setNotificationsRead(false);
+    return copied.length;
+  }
+
+  async function clearBusinessTransactions() {
+    await deleteBusinessTransactions(business.id, user.id);
+    setTransactions((previous) =>
+      previous.filter((item) => item.createdBy !== user.id)
+    );
   }
 
   const notifications = [];
@@ -454,7 +731,21 @@ function ZyledgerWorkspace({ user, onLogout, onUpdateUser }) {
         onLogout={onLogout}
         businessName={settings.businessName}
         accountLabel={settings.accountLabel}
+        businesses={businesses}
+        activeBusinessId={business.id}
+        onSelectBusiness={onBusinessSelect}
       />
+
+      {(workspaceError || authError) && (
+        <div className="workspace-error" role="alert">
+          {workspaceError || authError}
+        </div>
+      )}
+      {transactionsLoading && (
+        <div className="workspace-loading" role="status">
+          Loading business transactions…
+        </div>
+      )}
 
       {activePage === "Dashboard" && (
         <DashboardPage
@@ -532,7 +823,15 @@ function ZyledgerWorkspace({ user, onLogout, onUpdateUser }) {
           accounts={accounts}
           contacts={contacts}
           onImportBackup={importBackup}
-          onClearTransactions={() => setTransactions([])}
+          onClearTransactions={clearBusinessTransactions}
+          userTransactionCount={
+            transactions.filter((item) => item.createdBy === user.id).length
+          }
+          onMigrateLocalTransactions={migrateLocalTransactions}
+          localTransactionCount={localTransactionCount}
+          canManageBusiness={
+            business.role === "owner" || business.role === "admin"
+          }
         />
       )}
 
@@ -575,23 +874,249 @@ function ZyledgerWorkspace({ user, onLogout, onUpdateUser }) {
 }
 
 function App() {
-  const [currentUser, setCurrentUser] = useState(() => getCurrentSession());
+  const [auth, setAuth] = useState({
+    loading: true,
+    user: null,
+    recoveryPending: false,
+    error: "",
+  });
+  const [businesses, setBusinesses] = useState([]);
+  const [businessesLoadedUserId, setBusinessesLoadedUserId] = useState(null);
+  const [businessesError, setBusinessesError] = useState("");
+  const [activeBusinessId, setActiveBusinessId] = useState("");
+  const businessesLoading =
+    Boolean(auth.user) && businessesLoadedUserId !== auth.user.id;
+  const currentUserId = auth.user?.id;
 
-  function handleLogout() {
-    logout();
-    setCurrentUser(null);
+  useEffect(() => {
+    if (!isSupabaseConfigured()) {
+      setAuth({
+        loading: false,
+        user: null,
+        recoveryPending: false,
+        error:
+          "Supabase is not configured. Copy .env.example to .env.local and set the project URL and anon key.",
+      });
+      return undefined;
+    }
+
+    let active = true;
+    let unsubscribe;
+    try {
+      unsubscribe = subscribeToAuthChanges((user, event) => {
+        if (!active) return;
+        if (!user) {
+          setBusinesses([]);
+          setBusinessesLoadedUserId(null);
+          setActiveBusinessId("");
+          setBusinessesError("");
+        }
+        setAuth({
+          loading: false,
+          user,
+          recoveryPending: event === "PASSWORD_RECOVERY",
+          error: "",
+        });
+      });
+      getCurrentSession()
+        .then((user) => {
+          if (active) {
+            setAuth((previous) => ({
+              ...previous,
+              loading: false,
+              user,
+              error: "",
+            }));
+          }
+        })
+        .catch((error) => {
+          if (active) {
+            setAuth({
+              loading: false,
+              user: null,
+              recoveryPending: false,
+              error: error.message || "Could not restore the Supabase session.",
+            });
+          }
+        });
+    } catch (error) {
+      setAuth({
+        loading: false,
+        user: null,
+        recoveryPending: false,
+        error: error.message || "Could not initialize Supabase authentication.",
+      });
+    }
+
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!currentUserId) {
+      return undefined;
+    }
+
+    let active = true;
+    listBusinessesForUser(currentUserId)
+      .then((items) => {
+        if (!active) return;
+        setBusinesses(items);
+        setBusinessesError("");
+        const preferredId = localStorage.getItem(
+          `zyledger-active-business-${currentUserId}`
+        );
+        const selectedId =
+          items.find((item) => item.id === preferredId)?.id ||
+          items[0]?.id ||
+          "";
+        setActiveBusinessId(selectedId);
+        const legacyBusinessKey = `zyledger-legacy-business-${currentUserId}`;
+        if (selectedId && !localStorage.getItem(legacyBusinessKey)) {
+          localStorage.setItem(legacyBusinessKey, selectedId);
+        }
+      })
+      .catch((error) => {
+        if (active) {
+          setBusinessesError(
+            error.message || "Could not load your business memberships."
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setBusinessesLoadedUserId(currentUserId);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [currentUserId]);
+
+  async function handleLogout() {
+    try {
+      await logout();
+    } catch (error) {
+      setAuth((previous) => ({
+        ...previous,
+        error: error.message || "Could not log out from Supabase.",
+      }));
+    }
   }
 
-  if (!currentUser) {
-    return <AuthPage onAuthenticated={setCurrentUser} />;
+  async function handleCreateBusiness(name, currency) {
+    const business = await createBusiness(name, currency, auth.user.id);
+    setBusinesses((previous) => [...previous, business]);
+    setActiveBusinessId(business.id);
+    localStorage.setItem(`zyledger-active-business-${auth.user.id}`, business.id);
+    const legacyBusinessKey = `zyledger-legacy-business-${auth.user.id}`;
+    if (!localStorage.getItem(legacyBusinessKey)) {
+      localStorage.setItem(legacyBusinessKey, business.id);
+    }
   }
+
+  function handleBusinessSelect(businessId) {
+    setActiveBusinessId(businessId);
+    localStorage.setItem(
+      `zyledger-active-business-${auth.user.id}`,
+      businessId
+    );
+  }
+
+  function handleBusinessUpdated(updatedBusiness) {
+    setBusinesses((previous) =>
+      previous.map((item) =>
+        item.id === updatedBusiness.id
+          ? { ...item, ...updatedBusiness }
+          : item
+      )
+    );
+  }
+
+  if (auth.loading) {
+    return (
+      <div className="auth-setup-shell" role="status">
+        <p>Restoring your secure session…</p>
+      </div>
+    );
+  }
+
+  if (!auth.user || auth.recoveryPending) {
+    return (
+      <AuthPage
+        onAuthenticated={(user) =>
+          setAuth((previous) => ({ ...previous, user, error: "" }))
+        }
+        initialError={auth.error}
+        recoveryPending={auth.recoveryPending}
+        onRecoveryHandled={() =>
+          setAuth((previous) => ({ ...previous, recoveryPending: false }))
+        }
+      />
+    );
+  }
+
+  if (businessesLoading) {
+    return (
+      <div className="auth-setup-shell" role="status">
+        <p>Loading your business workspaces…</p>
+      </div>
+    );
+  }
+
+  if (businessesError) {
+    return (
+      <div className="auth-setup-shell">
+        <section className="auth-card">
+          <div className="auth-card-heading">
+            <h2>Could not load your workspace</h2>
+            <p className="modal-error" role="alert">
+              {businessesError}
+            </p>
+          </div>
+          <button
+            type="button"
+            className="secondary-button"
+            onClick={() => window.location.reload()}
+          >
+            Try again
+          </button>
+          <button
+            type="button"
+            className="auth-inline-link"
+            onClick={handleLogout}
+          >
+            Log out
+          </button>
+        </section>
+      </div>
+    );
+  }
+
+  if (businesses.length === 0) {
+    return (
+      <BusinessSetupPage
+        user={auth.user}
+        onCreateBusiness={handleCreateBusiness}
+        onLogout={handleLogout}
+      />
+    );
+  }
+
+  const activeBusiness =
+    businesses.find((item) => item.id === activeBusinessId) || businesses[0];
 
   return (
     <ZyledgerWorkspace
-      key={currentUser.id}
-      user={currentUser}
+      key={`${auth.user.id}-${activeBusiness.id}`}
+      user={auth.user}
+      business={activeBusiness}
+      businesses={businesses}
+      onBusinessSelect={handleBusinessSelect}
+      onBusinessUpdated={handleBusinessUpdated}
       onLogout={handleLogout}
-      onUpdateUser={setCurrentUser}
+      authError={auth.error}
     />
   );
 }

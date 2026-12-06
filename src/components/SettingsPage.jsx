@@ -24,6 +24,10 @@ export default function SettingsPage({
   contacts,
   onImportBackup,
   onClearTransactions,
+  userTransactionCount,
+  onMigrateLocalTransactions,
+  localTransactionCount,
+  canManageBusiness,
 }) {
   const [businessName, setBusinessName] = useState(settings.businessName);
   const [accountLabel, setAccountLabel] = useState(settings.accountLabel);
@@ -45,26 +49,33 @@ export default function SettingsPage({
   const [savedNotice, setSavedNotice] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [importMessage, setImportMessage] = useState("");
+  const [settingsError, setSettingsError] = useState("");
+  const [confirmMigration, setConfirmMigration] = useState(false);
 
-  function handleSave(e) {
+  async function handleSave(e) {
     e.preventDefault();
-    onSaveSettings({
-      businessName: businessName.trim() || "My Business",
-      accountLabel: accountLabel.trim() || "Business account",
-      currency,
-      lowBalanceAlert,
-      lowBalanceThreshold: Number(lowBalanceThreshold) || 0,
-      incomeCategories: normalizeCategoryList(
-        incomeCategories,
-        DEFAULT_INCOME_CATEGORIES
-      ),
-      expenseCategories: normalizeCategoryList(
-        expenseCategories,
-        DEFAULT_EXPENSE_CATEGORIES
-      ),
-    });
-    setSavedNotice(true);
-    setTimeout(() => setSavedNotice(false), 2500);
+    setSettingsError("");
+    try {
+      await onSaveSettings({
+        businessName: businessName.trim() || "My Business",
+        accountLabel: accountLabel.trim() || "Business account",
+        currency,
+        lowBalanceAlert,
+        lowBalanceThreshold: Number(lowBalanceThreshold) || 0,
+        incomeCategories: normalizeCategoryList(
+          incomeCategories,
+          DEFAULT_INCOME_CATEGORIES
+        ),
+        expenseCategories: normalizeCategoryList(
+          expenseCategories,
+          DEFAULT_EXPENSE_CATEGORIES
+        ),
+      });
+      setSavedNotice(true);
+      setTimeout(() => setSavedNotice(false), 2500);
+    } catch (error) {
+      setSettingsError(error.message || "Could not save your settings.");
+    }
   }
 
   function handleExportBackup() {
@@ -91,7 +102,7 @@ export default function SettingsPage({
     if (!file) return;
 
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       try {
         const parsed = JSON.parse(String(reader.result));
         const list = Array.isArray(parsed) ? parsed : parsed.transactions;
@@ -128,7 +139,7 @@ export default function SettingsPage({
             )
           : null;
 
-        onImportBackup({
+        const importedTransactionCount = await onImportBackup({
           transactions: validTransactions,
           accounts: validAccounts,
           contacts: validContacts,
@@ -136,9 +147,7 @@ export default function SettingsPage({
         });
 
         if (importedSettings) {
-          setBusinessName(importedSettings.businessName || businessName);
           setAccountLabel(importedSettings.accountLabel || accountLabel);
-          setCurrency(importedSettings.currency || currency);
           if (typeof importedSettings.lowBalanceAlert === "boolean") {
             setLowBalanceAlert(importedSettings.lowBalanceAlert);
           }
@@ -165,12 +174,14 @@ export default function SettingsPage({
 
         const contactCount = validContacts ? validContacts.length : 0;
         setImportMessage(
-          `Imported ${validTransactions.length} transactions${
+          `Imported ${importedTransactionCount} transactions${
             validAccounts ? `, ${validAccounts.length} accounts` : ""
           }${contactCount ? `, and ${contactCount} contacts` : ""}.`
         );
-      } catch {
-        setImportMessage("Could not parse JSON file.");
+      } catch (error) {
+        setImportMessage(
+          error.message || "Could not parse or import the JSON file."
+        );
       }
     };
     reader.readAsText(file);
@@ -207,6 +218,8 @@ export default function SettingsPage({
             value={businessName}
             onChange={(e) => setBusinessName(e.target.value)}
             placeholder="My Business"
+            maxLength={120}
+            disabled={!canManageBusiness}
             required
           />
 
@@ -224,6 +237,7 @@ export default function SettingsPage({
             id="currency-select"
             value={currency}
             onChange={(e) => setCurrency(e.target.value)}
+            disabled={!canManageBusiness}
           >
             {CURRENCIES.map((item) => (
               <option key={item.code} value={item.code}>
@@ -255,6 +269,11 @@ export default function SettingsPage({
           <button type="submit" className="submit-button">
             Save preferences
           </button>
+          {settingsError && (
+            <p className="modal-error" role="alert">
+              {settingsError}
+            </p>
+          )}
         </form>
 
         <div className="settings-card">
@@ -262,9 +281,9 @@ export default function SettingsPage({
             <h3>Data &amp; Backup</h3>
           </div>
           <p className="settings-description">
-            Your records are stored locally in this browser. Export a full JSON
-            backup (transactions, accounts, contacts, and settings) to keep a
-            copy or restore on another device.
+            Transactions are synced to this business in Supabase. Accounts,
+            contacts, and personal preferences remain in this browser. Export a
+            JSON backup before changing devices or migrating old records.
           </p>
 
           <div className="settings-actions">
@@ -293,6 +312,52 @@ export default function SettingsPage({
             <p className="import-feedback">{importMessage}</p>
           )}
 
+          <div className="local-migration">
+            <strong>Copy browser transactions to this business</strong>
+            <p>
+              {localTransactionCount} local entries found. This copies records
+              to Supabase and keeps the original LocalStorage data unchanged.
+              Repeated attempts skip entries already copied.
+            </p>
+            {!confirmMigration ? (
+              <button
+                type="button"
+                className="secondary-button"
+                disabled={!localTransactionCount}
+                onClick={() => setConfirmMigration(true)}
+              >
+                Review local migration
+              </button>
+            ) : (
+              <div className="confirm-clear-actions">
+                <button
+                  type="button"
+                  className="submit-button"
+                  onClick={async () => {
+                    try {
+                      const count = await onMigrateLocalTransactions();
+                      setImportMessage(`Copied ${count} local transactions.`);
+                      setConfirmMigration(false);
+                    } catch (error) {
+                      setImportMessage(
+                        error.message || "Local transaction migration failed."
+                      );
+                    }
+                  }}
+                >
+                  Confirm copy
+                </button>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() => setConfirmMigration(false)}
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
+          </div>
+
           {user && (
             <div className="account-session-box">
               <div>
@@ -312,15 +377,18 @@ export default function SettingsPage({
 
           <div className="danger-zone">
             <div>
-              <strong>Clear all transactions</strong>
-              <p>Permanently remove all {transactions.length} saved entries.</p>
+              <strong>Clear my transactions</strong>
+              <p>
+                Permanently remove your {userTransactionCount} entries from this
+                business. Other members’ entries are not included.
+              </p>
             </div>
 
             {!confirmClear ? (
               <button
                 type="button"
                 className="danger-button"
-                disabled={transactions.length === 0}
+                disabled={userTransactionCount === 0}
                 onClick={() => setConfirmClear(true)}
               >
                 <Trash2 size={15} />
@@ -332,8 +400,13 @@ export default function SettingsPage({
                   type="button"
                   className="danger-button solid"
                   onClick={() => {
-                    onClearTransactions();
-                    setConfirmClear(false);
+                    Promise.resolve(onClearTransactions())
+                      .then(() => setConfirmClear(false))
+                      .catch((error) =>
+                        setImportMessage(
+                          error.message || "Could not clear business transactions."
+                        )
+                      );
                   }}
                 >
                   Confirm clear

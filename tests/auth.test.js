@@ -2,113 +2,132 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  getCurrentSession,
+  getLegacyUserId,
   getUserStorageKeys,
-  login,
-  logout,
-  signUp,
-  updateSessionBusinessName,
+  mapAuthUser,
+  normalizeEmail,
+  validateSignUpInput,
 } from "../src/utils/auth.js";
 
-function createMemoryStorage() {
-  const store = new Map();
-  return {
+test("sign-up input is normalized and validated", () => {
+  assert.deepEqual(
+    validateSignUpInput({
+      fullName: "  Ada Example ",
+      businessName: "",
+      email: " ADA@EXAMPLE.COM ",
+      password: "secret123",
+    }),
+    {
+      fullName: "Ada Example",
+      businessName: "My Business",
+      email: "ada@example.com",
+      password: "secret123",
+    }
+  );
+
+  assert.throws(
+    () =>
+      validateSignUpInput({
+        fullName: "",
+        businessName: "Shop",
+        email: "ada@example.com",
+        password: "secret123",
+      }),
+    /full name/
+  );
+  assert.throws(
+    () =>
+      validateSignUpInput({
+        fullName: "Ada",
+        businessName: "Shop",
+        email: "invalid",
+        password: "secret123",
+      }),
+    /valid email/
+  );
+  assert.throws(
+    () =>
+      validateSignUpInput({
+        fullName: "Ada",
+        businessName: "Shop",
+        email: "ada@example.com",
+        password: "short",
+      }),
+    /at least 6/
+  );
+});
+
+test("auth users are mapped without exposing auth metadata", () => {
+  assert.deepEqual(
+    mapAuthUser({
+      id: "user-1",
+      email: "ada@example.com",
+      created_at: "2026-12-05T00:00:00Z",
+      user_metadata: {
+        full_name: "Ada Example",
+        business_name: "Example Shop",
+        private_field: "not copied",
+      },
+    }),
+    {
+      id: "user-1",
+      fullName: "Ada Example",
+      businessName: "Example Shop",
+      email: "ada@example.com",
+      createdAt: "2026-12-05T00:00:00Z",
+    }
+  );
+  assert.equal(mapAuthUser(null), null);
+  assert.equal(normalizeEmail(" ADA@EXAMPLE.COM "), "ada@example.com");
+});
+
+test("legacy local accounts are matched by email without using stored credentials", () => {
+  const values = new Map([
+    [
+      "zyledger-users",
+      JSON.stringify([
+        {
+          id: "legacy-user",
+          email: "Owner@Example.com",
+          passwordHash: "must-not-be-read",
+        },
+      ]),
+    ],
+  ]);
+  const storage = {
     getItem(key) {
-      return store.has(key) ? store.get(key) : null;
-    },
-    setItem(key, value) {
-      store.set(key, String(value));
-    },
-    removeItem(key) {
-      store.delete(key);
+      return values.get(key) || null;
     },
   };
-}
 
-test("signUp creates hashed user, sets session, and prevents duplicate emails", async () => {
-  const storage = createMemoryStorage();
-
-  const user = await signUp(
-    {
-      fullName: "Kabir Zylani",
-      businessName: "Zylani Goods",
-      email: "Kabir@Example.com",
-      password: "secret123",
-    },
-    storage
-  );
-
-  assert.equal(user.email, "kabir@example.com");
-  assert.equal(user.businessName, "Zylani Goods");
-  assert.equal(getCurrentSession(storage)?.id, user.id);
-
-  await assert.rejects(
-    () =>
-      signUp(
-        {
-          fullName: "Duplicate",
-          businessName: "Other",
-          email: "kabir@example.com",
-          password: "secret123",
-        },
-        storage
-      ),
-    /already exists/
-  );
+  assert.equal(getLegacyUserId(" owner@example.com ", storage), "legacy-user");
+  assert.equal(getLegacyUserId("other@example.com", storage), null);
 });
 
-test("login validates credentials and logout clears session", async () => {
-  const storage = createMemoryStorage();
-
-  const created = await signUp(
-    {
-      fullName: "Kabir Zylani",
-      businessName: "Zyledger Shop",
-      email: "owner@zyledger.app",
-      password: "mypassword",
+test("legacy ledger keys are copied forward without replacing their source", () => {
+  const values = new Map([
+    [
+      "zyledger-users",
+      JSON.stringify([{ id: "legacy-user", email: "owner@example.com" }]),
+    ],
+    ["zyledger-legacy-business-new-user", "business-1"],
+    ["zyledger-transactions-legacy-user", '[{"id":"local-1"}]'],
+    ["zyledger-accounts-legacy-user", '[{"id":"main"}]'],
+  ]);
+  const storage = {
+    getItem(key) {
+      return values.get(key) || null;
     },
+  };
+
+  const keys = getUserStorageKeys(
+    "new-user",
+    "business-1",
+    "legacy-user",
     storage
   );
 
-  logout(storage);
-  assert.equal(getCurrentSession(storage), null);
-
-  await assert.rejects(
-    () => login({ email: "owner@zyledger.app", password: "wrong" }, storage),
-    /Invalid email or password/
-  );
-
-  const loggedIn = await login(
-    { email: "owner@zyledger.app", password: "mypassword" },
-    storage
-  );
-  assert.equal(loggedIn.id, created.id);
-  assert.equal(getCurrentSession(storage)?.email, "owner@zyledger.app");
-});
-
-test("first signUp migrates legacy ledgerly data into user-scoped storage", async () => {
-  const storage = createMemoryStorage();
-  storage.setItem(
-    "ledgerly-transactions",
-    JSON.stringify([{ id: "t1", type: "income", amount: 500, date: "2026-12-01" }])
-  );
-
-  const user = await signUp(
-    {
-      fullName: "Kabir",
-      businessName: "My Shop",
-      email: "kabir@shop.com",
-      password: "password123",
-    },
-    storage
-  );
-
-  const keys = getUserStorageKeys(user.id);
-  const migrated = JSON.parse(storage.getItem(keys.transactions));
-  assert.equal(migrated.length, 1);
-  assert.equal(migrated[0].id, "t1");
-
-  const updated = updateSessionBusinessName(user.id, "Renamed Shop", storage);
-  assert.equal(updated.businessName, "Renamed Shop");
-  assert.equal(getCurrentSession(storage)?.businessName, "Renamed Shop");
+  assert.equal(keys.transactions, "zyledger-transactions-legacy-user");
+  assert.equal(keys.legacyAccounts, "zyledger-accounts-legacy-user");
+  assert.equal(values.get("zyledger-transactions-legacy-user"), '[{"id":"local-1"}]');
 });
