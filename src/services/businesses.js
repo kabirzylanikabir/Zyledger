@@ -1,5 +1,12 @@
 import { getSupabaseClient } from "../lib/supabase";
 
+function isMissingSettingsColumn(error) {
+  return (
+    (error?.code === "42703" || error?.code === "PGRST204") &&
+    /settings/i.test(error?.message || "")
+  );
+}
+
 export async function listBusinessesForUser(userId) {
   const supabase = getSupabaseClient();
   const { data: memberships, error: membershipError } = await supabase
@@ -10,13 +17,18 @@ export async function listBusinessesForUser(userId) {
   if (membershipError) throw membershipError;
   if (!memberships?.length) return [];
 
-  const { data: businesses, error: businessError } = await supabase
+  const businessIds = memberships.map((membership) => membership.business_id);
+  let { data: businesses, error: businessError } = await supabase
     .from("businesses")
-    .select("id, name, currency")
-    .in(
-      "id",
-      memberships.map((membership) => membership.business_id)
-    );
+    .select("id, name, currency, settings")
+    .in("id", businessIds);
+
+  if (businessError && isMissingSettingsColumn(businessError)) {
+    ({ data: businesses, error: businessError } = await supabase
+      .from("businesses")
+      .select("id, name, currency")
+      .in("id", businessIds));
+  }
 
   if (businessError) throw businessError;
 
@@ -25,6 +37,10 @@ export async function listBusinessesForUser(userId) {
   );
   return businesses.map((business) => ({
     ...business,
+    settings:
+      business.settings && typeof business.settings === "object" && !Array.isArray(business.settings)
+        ? business.settings
+        : undefined,
     role: roles.get(business.id),
   }));
 }
@@ -73,7 +89,7 @@ export async function createBusiness(name, currency = "NGN", userId) {
   return createdBusiness;
 }
 
-export async function updateBusiness(businessId, { name, currency }) {
+export async function updateBusiness(businessId, { name, currency, settings }) {
   const cleanName = String(name || "").trim();
   const cleanCurrency = String(currency || "").trim().toUpperCase();
 
@@ -84,12 +100,29 @@ export async function updateBusiness(businessId, { name, currency }) {
     throw new Error("Please choose a valid three-letter currency code.");
   }
 
-  const { data, error } = await getSupabaseClient()
+  const supabase = getSupabaseClient();
+  const updatePayload = {
+    name: cleanName,
+    currency: cleanCurrency,
+    ...(settings && typeof settings === "object" ? { settings } : {}),
+  };
+  const selectColumns = settings ? "id, name, currency, settings" : "id, name, currency";
+
+  let { data, error } = await supabase
     .from("businesses")
-    .update({ name: cleanName, currency: cleanCurrency })
+    .update(updatePayload)
     .eq("id", businessId)
-    .select("id, name, currency")
+    .select(selectColumns)
     .single();
+
+  if (error && settings && isMissingSettingsColumn(error)) {
+    ({ data, error } = await supabase
+      .from("businesses")
+      .update({ name: cleanName, currency: cleanCurrency })
+      .eq("id", businessId)
+      .select("id, name, currency")
+      .single());
+  }
 
   if (error) throw error;
   return data;

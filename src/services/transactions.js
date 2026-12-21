@@ -6,6 +6,7 @@ import {
 
 const TRANSACTION_COLUMNS =
   "id,business_id,created_by,transaction_type,amount,category,description,transaction_date,metadata,created_at";
+const TRANSACTION_PAGE_SIZE = 1000;
 
 function throwTransactionError(error) {
   if (
@@ -21,15 +22,26 @@ function throwTransactionError(error) {
 }
 
 export async function listTransactions(businessId) {
-  const { data, error } = await getSupabaseClient()
-    .from("transactions")
-    .select(TRANSACTION_COLUMNS)
-    .eq("business_id", businessId)
-    .order("transaction_date", { ascending: false })
-    .order("created_at", { ascending: false });
+  const supabase = getSupabaseClient();
+  const rows = [];
 
-  if (error) throwTransactionError(error);
-  return (data || []).map(fromDatabaseTransaction);
+  for (let from = 0; ; from += TRANSACTION_PAGE_SIZE) {
+    const { data, error } = await supabase
+      .from("transactions")
+      .select(TRANSACTION_COLUMNS)
+      .eq("business_id", businessId)
+      .order("transaction_date", { ascending: false })
+      .order("created_at", { ascending: false })
+      .range(from, from + TRANSACTION_PAGE_SIZE - 1);
+
+    if (error) throwTransactionError(error);
+    if (!data?.length) break;
+
+    rows.push(...data);
+    if (data.length < TRANSACTION_PAGE_SIZE) break;
+  }
+
+  return rows.map(fromDatabaseTransaction);
 }
 
 export async function saveTransaction(entry, businessId, userId) {

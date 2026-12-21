@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Pencil, Plus, Trash2, Users, X } from "lucide-react";
 
+import ConfirmDialog from "./ConfirmDialog";
 import { computeContactBalances } from "../utils/ledger";
 
 const KIND_LABELS = {
@@ -22,6 +23,10 @@ export default function ContactsPage({
   const [kind, setKind] = useState("customer");
   const [phone, setPhone] = useState("");
   const [note, setNote] = useState("");
+  const [modalError, setModalError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState(null);
+  const [deleting, setDeleting] = useState(false);
 
   const rows = computeContactBalances(contacts, transactions).sort((a, b) =>
     a.name.localeCompare(b.name)
@@ -36,6 +41,7 @@ export default function ContactsPage({
     setKind("customer");
     setPhone("");
     setNote("");
+    setModalError("");
     setShowModal(true);
   }
 
@@ -45,21 +51,49 @@ export default function ContactsPage({
     setKind(contact.kind || "customer");
     setPhone(contact.phone || "");
     setNote(contact.note || "");
+    setModalError("");
     setShowModal(true);
   }
 
-  function handleSubmit(e) {
+  async function handleSubmit(e) {
     e.preventDefault();
-    if (!name.trim()) return;
+    if (!name.trim()) {
+      setModalError("Please enter a contact name.");
+      return;
+    }
 
-    onSaveContact({
-      id: editingId || crypto.randomUUID(),
-      name: name.trim(),
-      kind,
-      phone: phone.trim(),
-      note: note.trim(),
-    });
-    setShowModal(false);
+    setModalError("");
+    setSaving(true);
+    try {
+      await onSaveContact(
+        {
+          id: editingId || crypto.randomUUID(),
+          name: name.trim(),
+          kind,
+          phone: phone.trim(),
+          note: note.trim(),
+        },
+        !editingId
+      );
+      setShowModal(false);
+    } catch (error) {
+      setModalError(error.message || "Could not save this contact.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function confirmDeleteContact() {
+    if (!pendingDelete) return;
+    setDeleting(true);
+    try {
+      await onDeleteContact(pendingDelete.id);
+    } catch {
+      // Error is surfaced by the workspace error banner.
+    } finally {
+      setDeleting(false);
+      setPendingDelete(null);
+    }
   }
 
   return (
@@ -152,7 +186,7 @@ export default function ContactsPage({
                         <button
                           type="button"
                           className="delete-button"
-                          onClick={() => onDeleteContact(contact.id)}
+                          onClick={() => setPendingDelete(contact)}
                           aria-label={`Delete ${contact.name}`}
                         >
                           <Trash2 size={16} />
@@ -188,7 +222,12 @@ export default function ContactsPage({
       </section>
 
       {showModal && (
-        <div className="modal-overlay" onClick={() => setShowModal(false)}>
+        <div
+          className="modal-overlay"
+          onClick={() => {
+            if (!saving) setShowModal(false);
+          }}
+        >
           <div className="transaction-modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-heading">
               <div>
@@ -199,6 +238,7 @@ export default function ContactsPage({
                 type="button"
                 className="close-button"
                 onClick={() => setShowModal(false)}
+                disabled={saving}
                 aria-label="Close"
               >
                 <X size={20} />
@@ -213,6 +253,7 @@ export default function ContactsPage({
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="e.g. Ade Stores"
+                maxLength={120}
                 required
               />
 
@@ -245,13 +286,35 @@ export default function ContactsPage({
                 placeholder="e.g. Pays by transfer"
               />
 
-              <button type="submit" className="submit-button">
-                {editingId ? "Update contact" : "Save contact"}
+              {modalError && <p className="modal-error">{modalError}</p>}
+
+              <button type="submit" className="submit-button" disabled={saving}>
+                {saving
+                  ? "Saving..."
+                  : editingId
+                  ? "Update contact"
+                  : "Save contact"}
               </button>
             </form>
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        isOpen={Boolean(pendingDelete)}
+        title="Delete contact?"
+        message={
+          pendingDelete
+            ? pendingDelete.transactionCount > 0
+              ? `"${pendingDelete.name}" is linked to ${pendingDelete.transactionCount} transaction(s). Deleting it will unlink this contact from those records.`
+              : `Delete "${pendingDelete.name}"? This cannot be undone.`
+            : ""
+        }
+        confirmLabel="Delete contact"
+        busy={deleting}
+        onConfirm={confirmDeleteContact}
+        onCancel={() => setPendingDelete(null)}
+      />
     </main>
   );
 }

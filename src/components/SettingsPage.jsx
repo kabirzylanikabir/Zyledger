@@ -28,6 +28,7 @@ export default function SettingsPage({
   onMigrateLocalTransactions,
   localTransactionCount,
   canManageBusiness,
+  cloudSyncEnabled = false,
 }) {
   const [businessName, setBusinessName] = useState(settings.businessName);
   const [accountLabel, setAccountLabel] = useState(settings.accountLabel);
@@ -281,9 +282,9 @@ export default function SettingsPage({
             <h3>Data &amp; Backup</h3>
           </div>
           <p className="settings-description">
-            Transactions are synced to this business in Supabase. Accounts,
-            contacts, and personal preferences remain in this browser. Export a
-            JSON backup before changing devices or migrating old records.
+            {cloudSyncEnabled
+              ? "Transactions, accounts, contacts, and business preferences are synced to this business in Supabase. Export a JSON backup anytime for offline safekeeping."
+              : "Transactions are synced to this business in Supabase. Accounts, contacts, and personal preferences remain in this browser until the latest SQL migration is applied. Export a JSON backup before changing devices or migrating old records."}
           </p>
 
           <div className="settings-actions">

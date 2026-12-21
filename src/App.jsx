@@ -1,15 +1,7 @@
-import { useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
+import { Bot } from "lucide-react";
 
-import AuthPage from "./components/AuthPage";
-import BusinessSetupPage from "./components/BusinessSetupPage";
 import Sidebar from "./components/Sidebar";
-import DashboardPage from "./components/DashboardPage";
-import TransactionsPage from "./components/TransactionsPage";
-import ReportsPage from "./components/ReportsPage";
-import AccountsPage from "./components/AccountsPage";
-import ContactsPage from "./components/ContactsPage";
-import SettingsPage from "./components/SettingsPage";
-import TransactionModal from "./components/TransactionModal";
 import {
   getCurrentSession,
   getLegacyUserId,
@@ -19,10 +11,22 @@ import {
 } from "./utils/auth";
 import { isSupabaseConfigured } from "./lib/supabase";
 import {
+  deleteRemoteAccount,
+  listAccounts,
+  saveAccount as saveRemoteAccount,
+  upsertAccounts,
+} from "./services/accounts";
+import {
   createBusiness,
   listBusinessesForUser,
   updateBusiness,
 } from "./services/businesses";
+import {
+  deleteRemoteContact,
+  listContacts,
+  saveRemoteContact,
+  upsertContacts,
+} from "./services/contacts";
 import {
   deleteBusinessTransactions,
   deleteTransaction as deleteRemoteTransaction,
@@ -40,6 +44,17 @@ import {
   computeOutstanding,
 } from "./utils/ledger";
 import "./App.css";
+
+const AuthPage = lazy(() => import("./components/AuthPage"));
+const BusinessSetupPage = lazy(() => import("./components/BusinessSetupPage"));
+const DashboardPage = lazy(() => import("./components/DashboardPage"));
+const TransactionsPage = lazy(() => import("./components/TransactionsPage"));
+const ReportsPage = lazy(() => import("./components/ReportsPage"));
+const AccountsPage = lazy(() => import("./components/AccountsPage"));
+const ContactsPage = lazy(() => import("./components/ContactsPage"));
+const SettingsPage = lazy(() => import("./components/SettingsPage"));
+const TransactionModal = lazy(() => import("./components/TransactionModal"));
+const ZaybotDrawer = lazy(() => import("./components/ZaybotDrawer"));
 
 const DEFAULT_ACCOUNTS = [
   { id: "main", name: "Main Business Account", type: "Bank", openingBalance: 0 },
@@ -113,6 +128,8 @@ function ZyledgerWorkspace({
   const [transactionsLoading, setTransactionsLoading] = useState(true);
   const [workspaceError, setWorkspaceError] = useState("");
   const [localTransactionCount, setLocalTransactionCount] = useState(0);
+  const [accountsSupported, setAccountsSupported] = useState(false);
+  const [contactsSupported, setContactsSupported] = useState(false);
   const [accounts, setAccounts] = useState(() => {
     const saved = readWorkspaceStorage(
       storageKeys.accounts,
@@ -137,6 +154,7 @@ function ZyledgerWorkspace({
           storageKeys.legacySettings,
           {}
         ),
+        ...(business.settings || {}),
         businessName: business.name,
         currency: business.currency,
       },
@@ -161,16 +179,84 @@ function ZyledgerWorkspace({
   const [showNotifications, setShowNotifications] = useState(false);
   const [notificationsRead, setNotificationsRead] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [showZaybot, setShowZaybot] = useState(false);
 
   const money = (value) => formatMoney(value, settings.currency);
 
   useEffect(() => {
     let active = true;
+    const localAccountsSeed = readWorkspaceStorage(
+      storageKeys.accounts,
+      storageKeys.legacyAccounts,
+      DEFAULT_ACCOUNTS
+    );
+    const localContactsSeed = readWorkspaceStorage(
+      storageKeys.contacts,
+      storageKeys.legacyContacts,
+      []
+    );
 
-    listTransactions(business.id)
-      .then((items) => {
+    Promise.all([
+      listTransactions(business.id),
+      listAccounts(business.id),
+      listContacts(business.id),
+    ])
+      .then(async ([items, accountsResult, contactsResult]) => {
         if (!active) return;
         setTransactions(items);
+
+        setAccountsSupported(accountsResult.supported);
+        if (accountsResult.supported) {
+          const accountsSeedKey = `zyledger-accounts-synced-${business.id}`;
+          if (accountsResult.items.length > 0) {
+            setAccounts(accountsResult.items);
+          } else if (!localStorage.getItem(accountsSeedKey)) {
+            const initialAccounts =
+              Array.isArray(localAccountsSeed) && localAccountsSeed.length > 0
+                ? localAccountsSeed
+                : DEFAULT_ACCOUNTS;
+            const seeded = await upsertAccounts(
+              initialAccounts,
+              business.id,
+              user.id
+            );
+            if (!active) return;
+            localStorage.setItem(accountsSeedKey, "1");
+            if (seeded.length > 0) setAccounts(seeded);
+          } else {
+            const seeded = await upsertAccounts(
+              DEFAULT_ACCOUNTS,
+              business.id,
+              user.id
+            );
+            if (!active) return;
+            if (seeded.length > 0) setAccounts(seeded);
+          }
+        }
+
+        setContactsSupported(contactsResult.supported);
+        if (contactsResult.supported) {
+          const contactsSeedKey = `zyledger-contacts-synced-${business.id}`;
+          if (contactsResult.items.length > 0) {
+            setContacts(contactsResult.items);
+          } else if (
+            !localStorage.getItem(contactsSeedKey) &&
+            Array.isArray(localContactsSeed) &&
+            localContactsSeed.length > 0
+          ) {
+            const seeded = await upsertContacts(
+              localContactsSeed,
+              business.id,
+              user.id
+            );
+            if (!active) return;
+            localStorage.setItem(contactsSeedKey, "1");
+            setContacts(seeded);
+          } else {
+            setContacts([]);
+          }
+        }
+
         const raw = localStorage.getItem(storageKeys.transactions);
         if (!raw) {
           setLocalTransactionCount(0);
@@ -197,7 +283,7 @@ function ZyledgerWorkspace({
       })
       .catch((error) => {
         if (active) {
-          setWorkspaceError(error.message || "Could not load business transactions.");
+          setWorkspaceError(error.message || "Could not load business workspace.");
         }
       })
       .finally(() => {
@@ -207,7 +293,15 @@ function ZyledgerWorkspace({
     return () => {
       active = false;
     };
-  }, [business.id, storageKeys.transactions]);
+  }, [
+    business.id,
+    storageKeys.accounts,
+    storageKeys.contacts,
+    storageKeys.legacyAccounts,
+    storageKeys.legacyContacts,
+    storageKeys.transactions,
+    user.id,
+  ]);
 
   useEffect(() => {
     localStorage.setItem(storageKeys.accounts, JSON.stringify(accounts));
@@ -222,16 +316,26 @@ function ZyledgerWorkspace({
   }, [settings, storageKeys.settings]);
 
   async function handleSaveSettings(nextSettings) {
+    const canManage = business.role === "owner" || business.role === "admin";
     const businessChanged =
       nextSettings.businessName !== business.name ||
       nextSettings.currency !== business.currency;
-    if (businessChanged) {
-      if (business.role !== "owner" && business.role !== "admin") {
-        throw new Error("Only business owners and admins can update business details.");
-      }
+    if (businessChanged && !canManage) {
+      throw new Error("Only business owners and admins can update business details.");
+    }
+
+    if (canManage) {
+      const sharedSettings = {
+        accountLabel: nextSettings.accountLabel,
+        lowBalanceAlert: nextSettings.lowBalanceAlert,
+        lowBalanceThreshold: nextSettings.lowBalanceThreshold,
+        incomeCategories: nextSettings.incomeCategories,
+        expenseCategories: nextSettings.expenseCategories,
+      };
       const updatedBusiness = await updateBusiness(business.id, {
         name: nextSettings.businessName,
         currency: nextSettings.currency,
+        settings: sharedSettings,
       });
       onBusinessUpdated(updatedBusiness);
     }
@@ -323,6 +427,35 @@ function ZyledgerWorkspace({
     setContactId(item.contactId || "");
     setPaymentMethod(item.paymentMethod || "");
     setReference(item.reference || "");
+    setShowModal(true);
+  }
+
+  function openDraftModal(draft) {
+    setEditingId(null);
+    setModalError("");
+    setType(draft.type || "expense");
+    setDescription(draft.description || "");
+    setAmount(draft.amount || "");
+    setCategory(
+      draft.category ||
+        (draft.type === "income"
+          ? settings.incomeCategories[0] || "Sales"
+          : draft.type === "transfer"
+          ? "Transfer"
+          : settings.expenseCategories[0] || "Supplies")
+    );
+    const source = draft.accountId || accounts[0]?.id || "main";
+    setAccountId(source);
+    setToAccountId(
+      draft.toAccountId ||
+        accounts.find((acc) => acc.id !== source)?.id ||
+        ""
+    );
+    setDate(draft.date || today);
+    setStatus(draft.status === "unpaid" ? "unpaid" : "paid");
+    setContactId(draft.contactId || "");
+    setPaymentMethod(draft.paymentMethod || "");
+    setReference(draft.reference || "");
     setShowModal(true);
   }
 
@@ -429,28 +562,35 @@ function ZyledgerWorkspace({
     }
   }
 
-  function saveContact(contact) {
-    setContacts((previous) => {
-      const exists = previous.some((item) => item.id === contact.id);
-      if (exists) {
-        return previous.map((item) => (item.id === contact.id ? contact : item));
-      }
-      return [...previous, contact];
-    });
+  async function saveContact(contact, isNew = false) {
+    const exists = contacts.some((item) => item.id === contact.id);
+    const savedContact = contactsSupported
+      ? await saveRemoteContact(contact, business.id, user.id, {
+          isNew: isNew || !exists,
+        })
+      : contact;
+
+    setContacts((previous) =>
+      exists
+        ? previous.map((item) => (item.id === savedContact.id ? savedContact : item))
+        : [...previous, savedContact]
+    );
   }
 
   async function deleteContact(id) {
     const updates = transactions.filter((item) => item.contactId === id);
-    const saved = [];
     try {
-      for (const item of updates) {
-        saved.push(
-          await saveRemoteTransaction(
+      const saved = await Promise.all(
+        updates.map((item) =>
+          saveRemoteTransaction(
             { ...item, contactId: undefined },
             business.id,
             user.id
           )
-        );
+        )
+      );
+      if (contactsSupported) {
+        await deleteRemoteContact(id, business.id);
       }
       const savedById = new Map(saved.map((item) => [item.id, item]));
       setTransactions((previous) =>
@@ -462,11 +602,23 @@ function ZyledgerWorkspace({
       setWorkspaceError(
         `Could not remove the contact from all linked transactions: ${error.message}`
       );
+      throw error;
     }
   }
 
-  function addAccount(newAccount) {
-    setAccounts((previous) => [...previous, newAccount]);
+  async function saveAccount(account, isNew = false) {
+    const exists = accounts.some((acc) => acc.id === account.id);
+    const savedAccount = accountsSupported
+      ? await saveRemoteAccount(account, business.id, user.id, {
+          isNew: isNew || !exists,
+        })
+      : account;
+
+    setAccounts((previous) =>
+      exists
+        ? previous.map((acc) => (acc.id === savedAccount.id ? savedAccount : acc))
+        : [...previous, savedAccount]
+    );
   }
 
   async function deleteAccount(id) {
@@ -478,9 +630,9 @@ function ZyledgerWorkspace({
           (item.toAccountId === id && item.accountId === fallbackId))
     );
     if (invalidTransfers.length) {
-      setWorkspaceError(
-        "This account is part of a transfer with the remaining account. Edit or remove that transfer before deleting the account."
-      );
+      const message =
+        "This account is part of a transfer with the remaining account. Edit or remove that transfer before deleting the account.";
+      setWorkspaceError(message);
       return;
     }
 
@@ -491,12 +643,14 @@ function ZyledgerWorkspace({
         accountId: item.accountId === id ? fallbackId : item.accountId,
         toAccountId: item.toAccountId === id ? fallbackId : item.toAccountId,
       }));
-    const saved = [];
     try {
-      for (const item of updates) {
-        saved.push(
-          await saveRemoteTransaction(item, business.id, user.id)
-        );
+      const saved = await Promise.all(
+        updates.map((item) =>
+          saveRemoteTransaction(item, business.id, user.id)
+        )
+      );
+      if (accountsSupported) {
+        await deleteRemoteAccount(id, business.id);
       }
       const savedById = new Map(saved.map((item) => [item.id, item]));
       setTransactions((previous) =>
@@ -508,6 +662,7 @@ function ZyledgerWorkspace({
       setWorkspaceError(
         `Could not move all transactions off this account: ${error.message}`
       );
+      throw error;
     }
   }
 
@@ -518,27 +673,33 @@ function ZyledgerWorkspace({
     settings: importedSettings,
   }) {
     if (importedAccounts && importedAccounts.length > 0) {
-      setAccounts((previous) => {
-        const existingIds = new Set(previous.map((acc) => acc.id));
-        const newAccounts = importedAccounts.filter(
-          (acc) => !existingIds.has(acc.id)
-        );
-        return [...previous, ...newAccounts];
-      });
+      const existingIds = new Set(accounts.map((acc) => acc.id));
+      const newAccounts = importedAccounts.filter(
+        (acc) => !existingIds.has(acc.id)
+      );
+      if (newAccounts.length > 0) {
+        const persisted = accountsSupported
+          ? await upsertAccounts(newAccounts, business.id, user.id)
+          : newAccounts;
+        setAccounts((previous) => [...previous, ...persisted]);
+      }
     }
 
     if (Array.isArray(importedContacts) && importedContacts.length > 0) {
-      setContacts((previous) => {
-        const existingIds = new Set(previous.map((item) => item.id));
-        const next = importedContacts.filter(
-          (item) =>
-            item &&
-            typeof item.id === "string" &&
-            typeof item.name === "string" &&
-            !existingIds.has(item.id)
-        );
-        return [...previous, ...next];
-      });
+      const existingIds = new Set(contacts.map((item) => item.id));
+      const newContacts = importedContacts.filter(
+        (item) =>
+          item &&
+          typeof item.id === "string" &&
+          typeof item.name === "string" &&
+          !existingIds.has(item.id)
+      );
+      if (newContacts.length > 0) {
+        const persisted = contactsSupported
+          ? await upsertContacts(newContacts, business.id, user.id)
+          : newContacts;
+        setContacts((previous) => [...previous, ...persisted]);
+      }
     }
 
     if (importedSettings) {
@@ -747,128 +908,165 @@ function ZyledgerWorkspace({
         </div>
       )}
 
-      {activePage === "Dashboard" && (
-        <DashboardPage
-          transactions={transactions}
-          contacts={contacts}
-          cashBalance={cashBalance}
-          money={money}
-          notifications={notifications}
-          hasUnreadNotifications={hasUnreadNotifications}
-          showNotifications={showNotifications}
-          onToggleNotifications={() => {
-            setShowNotifications((prev) => !prev);
-            setNotificationsRead(true);
-          }}
-          onCloseNotifications={() => setShowNotifications(false)}
-          onAddTransaction={() => openModal()}
-          onEditTransaction={openEditModal}
-          onDeleteTransaction={deleteTransaction}
-          onOpenContacts={() => navigateTo("Contacts")}
-        />
-      )}
+      <Suspense
+        fallback={
+          <div className="workspace-loading" role="status">
+            Loading view…
+          </div>
+        }
+      >
+        {activePage === "Dashboard" && (
+          <DashboardPage
+            transactions={transactions}
+            contacts={contacts}
+            cashBalance={cashBalance}
+            money={money}
+            notifications={notifications}
+            hasUnreadNotifications={hasUnreadNotifications}
+            showNotifications={showNotifications}
+            onToggleNotifications={() => {
+              setShowNotifications((prev) => !prev);
+              setNotificationsRead(true);
+            }}
+            onCloseNotifications={() => setShowNotifications(false)}
+            onAddTransaction={() => openModal()}
+            onEditTransaction={openEditModal}
+            onDeleteTransaction={deleteTransaction}
+            onOpenContacts={() => navigateTo("Contacts")}
+          />
+        )}
 
-      {activePage === "Transactions" && (
-        <TransactionsPage
-          transactions={transactions}
-          accounts={accounts}
-          contacts={contacts}
-          money={money}
-          today={today}
-          onAddTransaction={() => openModal()}
-          onEditTransaction={openEditModal}
-          onDeleteTransaction={deleteTransaction}
-          onToggleStatus={toggleTransactionStatus}
-        />
-      )}
+        {activePage === "Transactions" && (
+          <TransactionsPage
+            transactions={transactions}
+            accounts={accounts}
+            contacts={contacts}
+            money={money}
+            today={today}
+            onAddTransaction={() => openModal()}
+            onEditTransaction={openEditModal}
+            onDeleteTransaction={deleteTransaction}
+            onToggleStatus={toggleTransactionStatus}
+          />
+        )}
 
-      {activePage === "Reports" && (
-        <ReportsPage
-          transactions={transactions}
-          money={money}
-          today={today}
-          onAddTransaction={() => openModal()}
-        />
-      )}
+        {activePage === "Reports" && (
+          <ReportsPage
+            transactions={transactions}
+            money={money}
+            today={today}
+            onAddTransaction={() => openModal()}
+          />
+        )}
 
-      {activePage === "Accounts" && (
-        <AccountsPage
-          accounts={accounts}
-          transactions={transactions}
-          money={money}
-          onAddAccount={addAccount}
-          onDeleteAccount={deleteAccount}
-          onAddTransactionForAccount={(accId) => openModal(accId)}
-          onTransferFunds={openTransferModal}
-        />
-      )}
+        {activePage === "Accounts" && (
+          <AccountsPage
+            accounts={accounts}
+            transactions={transactions}
+            money={money}
+            onSaveAccount={saveAccount}
+            onDeleteAccount={deleteAccount}
+            onAddTransactionForAccount={(accId) => openModal(accId)}
+            onTransferFunds={openTransferModal}
+          />
+        )}
 
-      {activePage === "Contacts" && (
-        <ContactsPage
-          contacts={contacts}
-          transactions={transactions}
-          money={money}
-          onSaveContact={saveContact}
-          onDeleteContact={deleteContact}
-        />
-      )}
+        {activePage === "Contacts" && (
+          <ContactsPage
+            contacts={contacts}
+            transactions={transactions}
+            money={money}
+            onSaveContact={saveContact}
+            onDeleteContact={deleteContact}
+          />
+        )}
 
-      {activePage === "Settings" && (
-        <SettingsPage
-          user={user}
-          settings={settings}
-          onSaveSettings={handleSaveSettings}
-          onLogout={onLogout}
-          transactions={transactions}
-          accounts={accounts}
-          contacts={contacts}
-          onImportBackup={importBackup}
-          onClearTransactions={clearBusinessTransactions}
-          userTransactionCount={
-            transactions.filter((item) => item.createdBy === user.id).length
-          }
-          onMigrateLocalTransactions={migrateLocalTransactions}
-          localTransactionCount={localTransactionCount}
-          canManageBusiness={
-            business.role === "owner" || business.role === "admin"
-          }
-        />
-      )}
+        {activePage === "Settings" && (
+          <SettingsPage
+            user={user}
+            settings={settings}
+            onSaveSettings={handleSaveSettings}
+            onLogout={onLogout}
+            transactions={transactions}
+            accounts={accounts}
+            contacts={contacts}
+            onImportBackup={importBackup}
+            onClearTransactions={clearBusinessTransactions}
+            userTransactionCount={
+              transactions.filter((item) => item.createdBy === user.id).length
+            }
+            onMigrateLocalTransactions={migrateLocalTransactions}
+            localTransactionCount={localTransactionCount}
+            canManageBusiness={
+              business.role === "owner" || business.role === "admin"
+            }
+            cloudSyncEnabled={accountsSupported && contactsSupported}
+          />
+        )}
 
-      <TransactionModal
-        isOpen={showModal}
-        editingId={editingId}
-        type={type}
-        description={description}
-        amount={amount}
-        category={category}
-        accountId={accountId}
-        toAccountId={toAccountId}
-        date={date}
-        currency={settings.currency}
-        accounts={accounts}
-        contacts={contacts}
-        incomeCategories={settings.incomeCategories}
-        expenseCategories={settings.expenseCategories}
-        status={status}
-        contactId={contactId}
-        paymentMethod={paymentMethod}
-        reference={reference}
-        modalError={modalError}
-        onClose={closeModal}
-        onSubmit={saveTransaction}
-        onChangeType={handleChangeModalType}
-        onChangeDescription={setDescription}
-        onChangeAmount={setAmount}
-        onChangeCategory={setCategory}
-        onChangeAccountId={setAccountId}
-        onChangeToAccountId={setToAccountId}
-        onChangeDate={setDate}
-        onChangeStatus={setStatus}
-        onChangeContactId={setContactId}
-        onChangePaymentMethod={setPaymentMethod}
-        onChangeReference={setReference}
-      />
+        {showModal && (
+          <TransactionModal
+            isOpen={showModal}
+            editingId={editingId}
+            type={type}
+            description={description}
+            amount={amount}
+            category={category}
+            accountId={accountId}
+            toAccountId={toAccountId}
+            date={date}
+            currency={settings.currency}
+            accounts={accounts}
+            contacts={contacts}
+            incomeCategories={settings.incomeCategories}
+            expenseCategories={settings.expenseCategories}
+            status={status}
+            contactId={contactId}
+            paymentMethod={paymentMethod}
+            reference={reference}
+            modalError={modalError}
+            onClose={closeModal}
+            onSubmit={saveTransaction}
+            onChangeType={handleChangeModalType}
+            onChangeDescription={setDescription}
+            onChangeAmount={setAmount}
+            onChangeCategory={setCategory}
+            onChangeAccountId={setAccountId}
+            onChangeToAccountId={setToAccountId}
+            onChangeDate={setDate}
+            onChangeStatus={setStatus}
+            onChangeContactId={setContactId}
+            onChangePaymentMethod={setPaymentMethod}
+            onChangeReference={setReference}
+          />
+        )}
+
+        {showZaybot && (
+          <ZaybotDrawer
+            isOpen={showZaybot}
+            onClose={() => setShowZaybot(false)}
+            business={business}
+            accounts={accounts}
+            contacts={contacts}
+            transactions={transactions}
+            settings={settings}
+            today={today}
+            money={money}
+            onOpenDraft={openDraftModal}
+            onNavigate={navigateTo}
+          />
+        )}
+      </Suspense>
+
+      <button
+        type="button"
+        className="zaybot-fab print-hide"
+        onClick={() => setShowZaybot(true)}
+        aria-label="Ask Zaybot AI Assistant"
+      >
+        <Bot size={19} />
+        <span>Ask Zaybot</span>
+      </button>
     </div>
   );
 }
@@ -1044,16 +1242,24 @@ function App() {
 
   if (!auth.user || auth.recoveryPending) {
     return (
-      <AuthPage
-        onAuthenticated={(user) =>
-          setAuth((previous) => ({ ...previous, user, error: "" }))
+      <Suspense
+        fallback={
+          <div className="auth-setup-shell" role="status">
+            <p>Loading sign-in…</p>
+          </div>
         }
-        initialError={auth.error}
-        recoveryPending={auth.recoveryPending}
-        onRecoveryHandled={() =>
-          setAuth((previous) => ({ ...previous, recoveryPending: false }))
-        }
-      />
+      >
+        <AuthPage
+          onAuthenticated={(user) =>
+            setAuth((previous) => ({ ...previous, user, error: "" }))
+          }
+          initialError={auth.error}
+          recoveryPending={auth.recoveryPending}
+          onRecoveryHandled={() =>
+            setAuth((previous) => ({ ...previous, recoveryPending: false }))
+          }
+        />
+      </Suspense>
     );
   }
 
@@ -1096,11 +1302,19 @@ function App() {
 
   if (businesses.length === 0) {
     return (
-      <BusinessSetupPage
-        user={auth.user}
-        onCreateBusiness={handleCreateBusiness}
-        onLogout={handleLogout}
-      />
+      <Suspense
+        fallback={
+          <div className="auth-setup-shell" role="status">
+            <p>Loading business setup…</p>
+          </div>
+        }
+      >
+        <BusinessSetupPage
+          user={auth.user}
+          onCreateBusiness={handleCreateBusiness}
+          onLogout={handleLogout}
+        />
+      </Suspense>
     );
   }
 

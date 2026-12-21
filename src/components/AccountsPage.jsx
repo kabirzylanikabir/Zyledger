@@ -3,6 +3,7 @@ import {
   ArrowLeftRight,
   Building2,
   Landmark,
+  Pencil,
   Plus,
   Smartphone,
   Trash2,
@@ -10,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 
+import ConfirmDialog from "./ConfirmDialog";
 import { computeAccountStats } from "../utils/ledger";
 
 const ACCOUNT_TYPE_ICONS = {
@@ -23,15 +25,20 @@ export default function AccountsPage({
   accounts,
   transactions,
   money,
-  onAddAccount,
+  onSaveAccount,
   onDeleteAccount,
   onAddTransactionForAccount,
   onTransferFunds,
 }) {
   const [showAccountModal, setShowAccountModal] = useState(false);
+  const [editingId, setEditingId] = useState(null);
   const [name, setName] = useState("");
   const [accountType, setAccountType] = useState("Bank");
   const [openingBalance, setOpeningBalance] = useState("0");
+  const [modalError, setModalError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState(null);
+  const [deleting, setDeleting] = useState(false);
 
   const accountStats = computeAccountStats(accounts, transactions);
 
@@ -40,22 +47,77 @@ export default function AccountsPage({
     0
   );
 
-  function handleCreateAccount(e) {
-    e.preventDefault();
-    if (!name.trim()) return;
-
-    onAddAccount({
-      id: crypto.randomUUID(),
-      name: name.trim(),
-      type: accountType,
-      openingBalance: Number(openingBalance) || 0,
-    });
-
+  function openCreateModal() {
+    setEditingId(null);
     setName("");
     setAccountType("Bank");
     setOpeningBalance("0");
-    setShowAccountModal(false);
+    setModalError("");
+    setShowAccountModal(true);
   }
+
+  function openEditModal(account) {
+    setEditingId(account.id);
+    setName(account.name);
+    setAccountType(account.type || "Bank");
+    setOpeningBalance(String(account.openingBalance ?? 0));
+    setModalError("");
+    setShowAccountModal(true);
+  }
+
+  async function handleSubmitAccount(e) {
+    e.preventDefault();
+    const cleanName = name.trim();
+    const parsedBalance = Number(openingBalance || 0);
+    if (!cleanName) {
+      setModalError("Please enter an account name.");
+      return;
+    }
+    if (!Number.isFinite(parsedBalance)) {
+      setModalError("Opening balance must be a valid number.");
+      return;
+    }
+
+    setModalError("");
+    setSaving(true);
+    try {
+      await onSaveAccount(
+        {
+          id: editingId || crypto.randomUUID(),
+          name: cleanName,
+          type: accountType,
+          openingBalance: parsedBalance,
+        },
+        !editingId
+      );
+      setName("");
+      setAccountType("Bank");
+      setOpeningBalance("0");
+      setEditingId(null);
+      setShowAccountModal(false);
+    } catch (error) {
+      setModalError(error.message || "Could not save this account.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function confirmDeleteAccount() {
+    if (!pendingDelete) return;
+    setDeleting(true);
+    try {
+      await onDeleteAccount(pendingDelete.id);
+    } catch {
+      // Error is surfaced by the workspace error banner.
+    } finally {
+      setDeleting(false);
+      setPendingDelete(null);
+    }
+  }
+
+  const fallbackAccountName =
+    accounts.find((acc) => acc.id !== pendingDelete?.id)?.name ||
+    "Main Business Account";
 
   return (
     <main className="main" id="accounts-page">
@@ -87,7 +149,7 @@ export default function AccountsPage({
           <button
             type="button"
             className="add-button"
-            onClick={() => setShowAccountModal(true)}
+            onClick={openCreateModal}
           >
             <Plus size={18} />
             Add account
@@ -154,17 +216,29 @@ export default function AccountsPage({
                   </div>
                 </div>
 
-                {canDelete && (
+                <div className="row-actions">
                   <button
                     type="button"
-                    className="delete-button"
-                    onClick={() => onDeleteAccount(account.id)}
-                    aria-label={`Delete ${account.name}`}
-                    title="Delete account"
+                    className="edit-button"
+                    onClick={() => openEditModal(account)}
+                    aria-label={`Edit ${account.name}`}
+                    title="Edit account"
                   >
-                    <Trash2 size={16} />
+                    <Pencil size={15} />
                   </button>
-                )}
+
+                  {canDelete && (
+                    <button
+                      type="button"
+                      className="delete-button"
+                      onClick={() => setPendingDelete(account)}
+                      aria-label={`Delete ${account.name}`}
+                      title="Delete account"
+                    >
+                      <Trash2 size={16} />
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="account-balance">
@@ -209,7 +283,9 @@ export default function AccountsPage({
       {showAccountModal && (
         <div
           className="modal-overlay"
-          onClick={() => setShowAccountModal(false)}
+          onClick={() => {
+            if (!saving) setShowAccountModal(false);
+          }}
         >
           <div
             className="transaction-modal"
@@ -217,20 +293,25 @@ export default function AccountsPage({
           >
             <div className="modal-heading">
               <div>
-                <h3>Add account</h3>
-                <p>Create a wallet or bank account to track balances.</p>
+                <h3>{editingId ? "Edit account" : "Add account"}</h3>
+                <p>
+                  {editingId
+                    ? "Update the account name, type, or opening balance."
+                    : "Create a wallet or bank account to track balances."}
+                </p>
               </div>
               <button
                 type="button"
                 className="close-button"
                 onClick={() => setShowAccountModal(false)}
+                disabled={saving}
                 aria-label="Close"
               >
                 <X size={20} />
               </button>
             </div>
 
-            <form onSubmit={handleCreateAccount}>
+            <form onSubmit={handleSubmitAccount}>
               <label htmlFor="account-name">Account name</label>
               <input
                 id="account-name"
@@ -238,6 +319,7 @@ export default function AccountsPage({
                 placeholder="e.g. Zenith Business Bank"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
+                maxLength={120}
                 required
               />
 
@@ -262,13 +344,35 @@ export default function AccountsPage({
                 onChange={(e) => setOpeningBalance(e.target.value)}
               />
 
-              <button type="submit" className="submit-button">
-                Save account
+              {modalError && <p className="modal-error">{modalError}</p>}
+
+              <button type="submit" className="submit-button" disabled={saving}>
+                {saving
+                  ? "Saving..."
+                  : editingId
+                  ? "Update account"
+                  : "Save account"}
               </button>
             </form>
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        isOpen={Boolean(pendingDelete)}
+        title="Delete account?"
+        message={
+          pendingDelete
+            ? pendingDelete.transactionCount > 0
+              ? `"${pendingDelete.name}" has ${pendingDelete.transactionCount} linked transaction(s) that will be moved to ${fallbackAccountName}.`
+              : `Delete "${pendingDelete.name}"? This cannot be undone.`
+            : ""
+        }
+        confirmLabel="Delete account"
+        busy={deleting}
+        onConfirm={confirmDeleteAccount}
+        onCancel={() => setPendingDelete(null)}
+      />
     </main>
   );
 }

@@ -10,6 +10,7 @@ import {
   Trash2,
 } from "lucide-react";
 
+import ConfirmDialog from "./ConfirmDialog";
 import { paymentMethodLabel } from "../utils/categories";
 import { downloadCsv } from "../utils/csv";
 
@@ -42,6 +43,29 @@ export default function TransactionsPage({
   const [dateTo, setDateTo] = useState("");
   const [sortBy, setSortBy] = useState("date-desc");
   const [currentPage, setCurrentPage] = useState(1);
+  const [pendingDelete, setPendingDelete] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  const [togglingId, setTogglingId] = useState(null);
+
+  async function confirmDeleteTransaction() {
+    if (!pendingDelete) return;
+    setDeleting(true);
+    try {
+      await onDeleteTransaction(pendingDelete.id);
+      setPendingDelete(null);
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  async function handleToggle(id) {
+    setTogglingId(id);
+    try {
+      await onToggleStatus(id);
+    } finally {
+      setTogglingId(null);
+    }
+  }
 
   const accountNames = new Map(accounts.map((acc) => [acc.id, acc.name]));
   const contactNames = new Map(contacts.map((contact) => [contact.id, contact.name]));
@@ -398,7 +422,8 @@ export default function TransactionsPage({
                         <button
                           type="button"
                           className="edit-button"
-                          onClick={() => onToggleStatus(item.id)}
+                          disabled={togglingId === item.id}
+                          onClick={() => handleToggle(item.id)}
                           aria-label={
                             item.status === "unpaid"
                               ? `Mark ${item.description} paid`
@@ -424,7 +449,7 @@ export default function TransactionsPage({
                       <button
                         type="button"
                         className="delete-button"
-                        onClick={() => onDeleteTransaction(item.id)}
+                        onClick={() => setPendingDelete(item)}
                         aria-label={`Delete ${item.description}`}
                         title="Delete transaction"
                       >
@@ -494,6 +519,20 @@ export default function TransactionsPage({
           </button>
         </div>
       )}
+
+      <ConfirmDialog
+        isOpen={Boolean(pendingDelete)}
+        title="Delete transaction?"
+        message={
+          pendingDelete
+            ? `Remove "${pendingDelete.description}" (${money(pendingDelete.amount)} on ${pendingDelete.date})? This cannot be undone.`
+            : ""
+        }
+        confirmLabel="Delete transaction"
+        busy={deleting}
+        onConfirm={confirmDeleteTransaction}
+        onCancel={() => setPendingDelete(null)}
+      />
     </main>
   );
 }

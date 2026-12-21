@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 
+import ConfirmDialog from "./ConfirmDialog";
 import { paymentMethodLabel } from "../utils/categories";
 import {
   compareRecentMonths,
@@ -50,6 +51,19 @@ export default function DashboardPage({
   onOpenContacts,
 }) {
   const [search, setSearch] = useState("");
+  const [pendingDelete, setPendingDelete] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+
+  async function confirmDeleteTransaction() {
+    if (!pendingDelete) return;
+    setDeleting(true);
+    try {
+      await onDeleteTransaction(pendingDelete.id);
+      setPendingDelete(null);
+    } finally {
+      setDeleting(false);
+    }
+  }
 
   const { totalIncome, totalExpenses } = computeTotals(transactions);
   const outstanding = computeOutstanding(transactions);
@@ -398,7 +412,7 @@ export default function DashboardPage({
                         <button
                           type="button"
                           className="delete-button"
-                          onClick={() => onDeleteTransaction(item.id)}
+                          onClick={() => setPendingDelete(item)}
                           aria-label={`Delete ${item.description}`}
                           title="Delete transaction"
                         >
@@ -442,6 +456,20 @@ export default function DashboardPage({
           </table>
         </div>
       </section>
+
+      <ConfirmDialog
+        isOpen={Boolean(pendingDelete)}
+        title="Delete transaction?"
+        message={
+          pendingDelete
+            ? `Remove "${pendingDelete.description}" (${money(pendingDelete.amount)} on ${pendingDelete.date})? This cannot be undone.`
+            : ""
+        }
+        confirmLabel="Delete transaction"
+        busy={deleting}
+        onConfirm={confirmDeleteTransaction}
+        onCancel={() => setPendingDelete(null)}
+      />
     </main>
   );
 }
