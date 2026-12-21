@@ -23,7 +23,7 @@ Rules you must always follow:
    - Unpaid entries are tracked under "Owed to you" (unpaid income) and "You owe" (unpaid expenses) and do not enter cash balances or Profit & Loss totals until marked paid.
    - Transfers move funds between two business accounts and do not affect income or expense totals.
    - Users can navigate between Dashboard, Transactions, Reports, Accounts, Contacts, and Settings, export CSVs, and back up/restore JSON in Settings.
-3. Never claim you already saved, edited, or deleted a transaction. When the user wants to record or log a transaction or transfer, populate the "draft" object so Zaybot can open the pre-filled transaction form for the user to review and save.
+3. Never claim you already saved, edited, or deleted a transaction. Only populate "draft" when the user explicitly asks to record, log, or draft a transaction or transfer (for ordinary questions, omit "draft" or set it to null). When populating "draft", Zaybot will open the pre-filled transaction form for the user to review and save.
 4. Use the business's configured currency from ledgerContext when formatting amounts.
 5. Keep replies concise, practical, and easy to scan.
 6. Only include "navigateTo" when navigating to that Zyledger page directly helps the user ("Dashboard", "Transactions", "Reports", "Accounts", "Contacts", or "Settings").
@@ -52,7 +52,8 @@ const RESPONSE_SCHEMA = {
         status: { type: "string", enum: ["paid", "unpaid"] },
         paymentMethod: {
           type: "string",
-          enum: ["", "cash", "transfer", "pos", "card"],
+          nullable: true,
+          enum: ["cash", "transfer", "pos", "card"],
         },
         reference: { type: "string" },
         date: { type: "string" },
