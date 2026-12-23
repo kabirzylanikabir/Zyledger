@@ -1,5 +1,5 @@
 import { getSupabaseClient } from "../lib/supabase";
-import { parseZaybotResponse } from "../utils/zaybot";
+import { formatZaybotInvokeError, parseZaybotResponse } from "../utils/zaybot";
 
 /**
  * Invokes the zaybot-chat Supabase Edge Function with the user's conversation and ledger snapshot.
@@ -11,7 +11,18 @@ export async function askZaybot({
   draftOptions,
 }) {
   const supabase = getSupabaseClient();
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+
+  if (!session?.access_token) {
+    throw new Error("Your session has expired. Please log in again to use Zaybot.");
+  }
+
   const { data, error } = await supabase.functions.invoke("zaybot-chat", {
+    headers: {
+      Authorization: `Bearer ${session.access_token}`,
+    },
     body: {
       businessId,
       messages,
@@ -20,23 +31,33 @@ export async function askZaybot({
   });
 
   if (error) {
-    let message = error.message || "Zaybot could not be reached.";
-    if (error.context && typeof error.context.json === "function") {
+    const context = error.context;
+    const isHttpResponse =
+      context &&
+      typeof context.status === "number" &&
+      typeof context.text === "function";
+
+    let responseBody = null;
+    let responseText = "";
+    if (isHttpResponse) {
       try {
-        const body = await error.context.json();
-        if (body?.error) {
-          message = body.detail ? `${body.error} (${body.detail})` : body.error;
-        }
+        responseText = await context.text();
+        responseBody = responseText ? JSON.parse(responseText) : null;
       } catch {
-        // Ignore JSON parse failures on non-JSON error responses.
+        // Response was not JSON; keep responseText for diagnostics.
       }
     }
-    if (/404|Failed to send a request to the Edge Function/i.test(message)) {
-      throw new Error(
-        "Zaybot Edge Function is not deployed yet. Deploy supabase/functions/zaybot-chat and set GEMINI_API_KEY in Supabase Secrets."
-      );
-    }
-    throw new Error(message);
+
+    throw new Error(
+      formatZaybotInvokeError({
+        errorName: error.name,
+        errorMessage: error.message,
+        causeMessage: !isHttpResponse ? context?.message : undefined,
+        status: isHttpResponse ? context.status : undefined,
+        responseBody,
+        responseText,
+      })
+    );
   }
 
   return parseZaybotResponse(data, draftOptions);

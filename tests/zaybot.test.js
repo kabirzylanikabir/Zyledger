@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   buildLedgerContext,
+  formatZaybotInvokeError,
   normalizeTransactionDraft,
   parseZaybotResponse,
 } from "../src/utils/zaybot.js";
@@ -153,4 +154,31 @@ test("parseZaybotResponse validates reply, draft, navigation, and follow-ups", (
   assert.equal(result.draft.amount, "12000");
 
   assert.throws(() => parseZaybotResponse({}), /without a message/);
+});
+
+test("formatZaybotInvokeError distinguishes network errors, provider 404 details, and gateway 404", () => {
+  const fetchMsg = formatZaybotInvokeError({
+    errorName: "FunctionsFetchError",
+    errorMessage: "Failed to send a request to the Edge Function",
+    causeMessage: "Failed to fetch",
+  });
+  assert.match(fetchMsg, /Could not reach Zaybot/);
+  assert.doesNotMatch(fetchMsg, /not deployed yet/);
+
+  const providerMsg = formatZaybotInvokeError({
+    errorName: "FunctionsHttpError",
+    status: 502,
+    responseBody: {
+      error: "Zaybot AI provider returned 404.",
+      detail: "Model not found",
+    },
+  });
+  assert.equal(providerMsg, "Zaybot AI provider returned 404. (Model not found)");
+
+  const gateway404 = formatZaybotInvokeError({
+    errorName: "FunctionsHttpError",
+    status: 404,
+    responseText: "Not Found",
+  });
+  assert.match(gateway404, /HTTP 404/);
 });

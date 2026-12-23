@@ -298,3 +298,48 @@ export function parseZaybotResponse(payload, contextOptions) {
     suggestedFollowUps,
   };
 }
+
+/**
+ * Formats Supabase Edge Function invocation errors without misclassifying network or provider errors as undeployed functions.
+ */
+export function formatZaybotInvokeError({
+  errorName,
+  errorMessage,
+  causeMessage,
+  status,
+  responseBody,
+  responseText,
+}) {
+  if (responseBody && typeof responseBody === "object" && responseBody.error) {
+    return responseBody.detail
+      ? `${responseBody.error} (${responseBody.detail})`
+      : String(responseBody.error);
+  }
+
+  if (typeof status === "number") {
+    if (status === 404) {
+      return "The zaybot-chat Edge Function returned HTTP 404 (function route not found on the configured Supabase project).";
+    }
+    if (status === 401) {
+      return "Your session has expired. Please log out and log back in to use Zaybot.";
+    }
+    if (status === 403) {
+      return "You do not have permission to access Zaybot for this business.";
+    }
+    const cleanText = String(responseText || "").trim();
+    return cleanText
+      ? `Zaybot request failed (HTTP ${status}): ${cleanText.slice(0, 200)}`
+      : `Zaybot request failed with HTTP ${status}.`;
+  }
+
+  if (errorName === "FunctionsFetchError") {
+    const detail = causeMessage && causeMessage !== errorMessage ? ` (${causeMessage})` : "";
+    return `Could not reach Zaybot${detail}. Check your internet connection or browser extensions/ad blockers and try again.`;
+  }
+
+  if (errorName === "FunctionsRelayError") {
+    return "Supabase Edge Function relay error while contacting Zaybot. Please try again.";
+  }
+
+  return errorMessage || "Zaybot could not be reached.";
+}
